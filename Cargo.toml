@@ -1,6 +1,6 @@
 [package]
 name = "mixwheel"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 description = "A rustyfiles add-on: a Sonar-style mixer with Game, Chat, Media and Aux volumes, driven by the SteelSeries Arctis 7+ ChatMix wheel"
@@ -11,30 +11,38 @@ name = "mixwheel"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+# The GPUI kit rustyfiles and HyperTask use, on rustyfiles' fork of GPUI (patched below): the window looks as theirs do.
+gpui-kit = "1.0.0"
+# the window's own handle, for HyperGlass
+raw-window-handle = "0.6"
+futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# reads rustyfiles' settings.toml (its accent and HyperGlass look)
+toml = "0.8"
 dirs = "6"
 log = "0.4"
 env_logger = "0.11"
 
 [target.'cfg(windows)'.dependencies]
+# HyperGlass: rustyfiles' live glass engine (no GPUI in it), the same rev HyperTask uses
+rf-glass = { git = "https://github.com/gelenmedya/rustyfiles", rev = "c9cc4c8a2d257e91e01d15694f2770c3b33ed28c" }
 hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
 tray-icon = "0.28"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Threading",
     "Win32_System_Registry",
     "Win32_Security",
-    "Win32_Media_Audio_Endpoints",
 ] }
 
-[target.'cfg(not(windows))'.dependencies]
-# only so the interface can be built and tried on a Linux desktop during development
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
 
 [profile.release]
 opt-level = 3
@@ -42,3 +50,29 @@ lto = "thin"
 codegen-units = 4
 panic = "abort"
 strip = true
+
+[patch.crates-io]
+# The same rev as rustyfiles and HyperTask, so mixwheel draws and behaves as the file manager does.
+# rf-gpui: our fork of the official GPUI (github.com/gelenmedya/rf-gpui, branch `rf`; what it carries is in its FORK.md).
+# Every gpui crate comes from it, and gpui-component 1.0 with the one line the newer GPUI needs (its `compat` folder).
+gpui_bench_metrics = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_derive_refineable = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui-macros = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_platform = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_platform_apple = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_platform_ios = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_platform_linux = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_platform_macos = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_platform_web = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_platform_windows = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_renderer_d3d11 = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_renderer_metal = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_renderer_wgpu = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_scheduler = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_shared_string = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_util = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_http_client = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_refineable = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_sum_tree = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui-component = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }

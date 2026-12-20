@@ -1,15 +1,16 @@
-//! The icon in the notification area: a click opens the window, its menu opens it or quits. The mixer keeps working while the
-//! window is closed (that is the point: the wheel turns Game and Chat with no window open).
+//! The icon in the notification area: a click opens the window, its menu opens it or quits. The mixer keeps working while
+//! the window is closed (that is the point: the wheel turns Game and Chat with no window open).
+//!
+//! The icon's own window lives on the app's thread and is served by GPUI's message loop; its events only send a word to
+//! the app (`main::Wake`), which acts on it on its own time.
 
-use std::sync::atomic::Ordering;
-
-use eframe::egui;
+use futures::channel::mpsc::UnboundedSender;
 use tray_icon::menu::{Menu, MenuEvent, MenuEventHandler, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use crate::ui::Requests;
+use crate::Wake;
 
-pub fn create(ctx: &egui::Context, requests: &Requests) -> Option<TrayIcon> {
+pub fn create(tx: UnboundedSender<Wake>) -> Option<TrayIcon> {
     let open = MenuItem::new("Open mixwheel", true, None);
     let quit = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
@@ -31,33 +32,28 @@ pub fn create(ctx: &egui::Context, requests: &Requests) -> Option<TrayIcon> {
         }
     };
 
-    // (the handlers run on the window's thread, from its message loop: they only flag and wake the window up, which may be hidden)
-    let (c, r) = (ctx.clone(), requests.clone());
+    let to_app = tx.clone();
     TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-        let open = matches!(
+        if matches!(
             e,
             TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } | TrayIconEvent::DoubleClick { .. }
-        );
-        if open {
-            r.show.store(true, Ordering::Relaxed);
-            c.request_repaint();
+        ) {
+            let _ = to_app.unbounded_send(Wake::Show);
         }
     }));
-    let (c, r) = (ctx.clone(), requests.clone());
     let (open_id, quit_id) = (open.id().clone(), quit.id().clone());
     let handler: MenuEventHandler = std::sync::Arc::new(move |e: MenuEvent| {
         if e.id() == &open_id {
-            r.show.store(true, Ordering::Relaxed);
+            let _ = tx.unbounded_send(Wake::Show);
         } else if e.id() == &quit_id {
-            r.quit.store(true, Ordering::Relaxed);
+            let _ = tx.unbounded_send(Wake::Quit);
         }
-        c.request_repaint();
     });
     MenuEvent::set_event_handler(Some(handler));
     Some(tray)
 }
 
-/// A ring split orange (Game) and blue (Chat) with a white knob: drawn here, so there is no image file to ship.
+/// A ring split orange (Game) and blue (Chat) around a white dot: drawn here, so there is no image file to ship.
 fn icon() -> Icon {
     const N: u32 = 32;
     let mut rgba = vec![0u8; (N * N * 4) as usize];
@@ -70,7 +66,7 @@ fn icon() -> Icon {
             let px = if d <= 4.5 {
                 Some([255, 255, 255])
             } else if (10.0..=15.0).contains(&d) {
-                Some(if dx < 0.0 { [0xff, 0x7a, 0x3d] } else { [0x4f, 0xc3, 0xf7] })
+                Some(if dx < 0.0 { [0xff, 0x9f, 0x5a] } else { [0x60, 0xcd, 0xff] })
             } else {
                 None
             };

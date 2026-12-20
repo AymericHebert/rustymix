@@ -30,6 +30,36 @@ impl Category {
     }
 }
 
+/// mixwheel's light or dark look. `System` follows Windows' app mode (Settings › Personalization › Colors).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeChoice {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeChoice {
+    pub const ALL: [ThemeChoice; 3] = [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ThemeChoice::System => "System",
+            ThemeChoice::Light => "Light",
+            ThemeChoice::Dark => "Dark",
+        }
+    }
+
+    /// Whether the window is dark, given whether Windows is.
+    pub fn is_dark(self, system_dark: bool) -> bool {
+        match self {
+            ThemeChoice::System => system_dark,
+            ThemeChoice::Light => false,
+            ThemeChoice::Dark => true,
+        }
+    }
+}
+
 /// The key an app is known by: its program's file name, lower case (`discord.exe`). Windows' own system sounds have no program of
 /// their own and use [`SYSTEM_SOUNDS`].
 pub type AppKey = String;
@@ -73,6 +103,7 @@ pub struct Config {
     pub start_with_windows: bool,
     /// Started with Windows: stay in the notification area instead of opening the window.
     pub start_hidden: bool,
+    pub theme: ThemeChoice,
 }
 
 impl Default for Config {
@@ -96,6 +127,7 @@ impl Default for Config {
             use_wheel: true,
             start_with_windows: false,
             start_hidden: true,
+            theme: ThemeChoice::System,
         }
     }
 }
@@ -327,6 +359,16 @@ mod tests {
         // a silent category learns nothing
         c.channel_mut(Category::Game).muted = true;
         assert!(!c.adopt_outside_change("cs2.exe", 0.9, Balance::NEUTRAL));
+    }
+
+    #[test]
+    fn the_theme_follows_windows_only_when_asked() {
+        assert!(ThemeChoice::System.is_dark(true));
+        assert!(!ThemeChoice::System.is_dark(false));
+        assert!(ThemeChoice::Dark.is_dark(false));
+        assert!(!ThemeChoice::Light.is_dark(true));
+        let c: Config = serde_json::from_str(r#"{"theme":"Dark"}"#).unwrap();
+        assert_eq!(c.theme, ThemeChoice::Dark);
     }
 
     #[test]
