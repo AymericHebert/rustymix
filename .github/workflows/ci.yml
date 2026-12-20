@@ -1,0 +1,29 @@
+name: CI
+
+# Every push and pull request: the tests, and a release build on Windows (the audio engine, the headset reader and the
+# notification-area icon are Windows-only code, and only a Windows build compiles them).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --locked
+      - name: Clippy
+        run: cargo clippy --locked --release
+      - name: Release build
+        run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mixwheel-x64
+          path: target/release/mixwheel.exe

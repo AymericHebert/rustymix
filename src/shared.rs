@@ -1,0 +1,129 @@
+//! What the audio engine, the headset reader and the window share, behind one lock. Each side holds it only to copy in or out.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use crate::model::{AppKey, Balance, Config};
+
+/// An app that has sound open right now, as the window shows it.
+#[derive(Clone, Debug)]
+pub struct LiveApp {
+    pub key: AppKey,
+    /// Whether it is playing (an open but quiet session is listed too, greyed).
+    pub active: bool,
+    /// Its loudest session's level just now, 0..=1, for the meter.
+    pub peak: f32,
+}
+
+/// The headset as last read.
+#[derive(Clone, Debug)]
+pub struct Headset {
+    pub name: String,
+    /// Game and Chat as the wheel sets them, 0..=100.
+    pub game: u8,
+    pub chat: u8,
+    /// 0..=100, if the headset (not just the dongle) is on.
+    pub battery: Option<u8>,
+    pub charging: bool,
+}
+
+#[derive(Default)]
+pub struct State {
+    pub config: Config,
+    /// The config changed and is not on disk yet.
+    pub dirty: bool,
+    pub apps: Vec<LiveApp>,
+    pub headset: Option<Headset>,
+    /// Why the engine is not working, if it is not.
+    pub engine_error: Option<String>,
+    /// Asks the engine to give every app back the volume it had before and stop.
+    pub restore_and_stop: bool,
+    /// The engine has done that.
+    pub stopped: bool,
+}
+
+impl State {
+    /// How the wheel (or, without one, the on-screen slider) sets Game and Chat right now.
+    pub fn balance(&self) -> Balance {
+        if self.config.use_wheel
+            && let Some(h) = &self.headset
+            && let Some(b) = Balance::from_headset(h.game, h.chat)
+        {
+            return b;
+        }
+        Balance::from_position(self.config.manual_chatmix)
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Shared(Arc<Mutex<State>>);
+
+impl Shared {
+    pub fn new(config: Config) -> Shared {
+        Shared(Arc::new(Mutex::new(State { config, ..State::default() })))
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, State> {
+        // a panic elsewhere does not make the mixer's numbers wrong: go on with them
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+pub fn config_path() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("MIXWHEEL_CONFIG_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(d).join("config.json"));
+    }
+    Some(dirs::config_dir()?.join("mixwheel").join("config.json"))
+}
+
+pub fn load_config() -> Config {
+    let Some(path) = config_path() else { return Config::default() };
+    match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            log::warn!("{}: {e}; starting from the defaults", path.display());
+            Config::default()
+        }),
+        Err(_) => Config::default(),
+    }
+}
+
+/// Writes beside and renames over, so a crash half way leaves the old file whole.
+pub fn save_config(config: &Config) -> Result<(), String> {
+    let path = config_path().ok_or("no settings folder")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let text = serde_json::to_vec_pretty(config).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Category;
+
+    #[test]
+    fn the_config_survives_a_round_trip() {
+        let dir = std::env::temp_dir().join(format!("mixwheel-test-{}", std::process::id()));
+        // SAFETY: the only test that touches the environment
+        unsafe { std::env::set_var("MIXWHEEL_CONFIG_DIR", &dir) };
+        let mut c = Config::default();
+        c.assign.insert("cs2.exe".into(), Category::Aux);
+        c.channel_mut(Category::Media).volume = 0.3;
+        save_config(&c).unwrap();
+        assert_eq!(load_config(), c);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn without_a_headset_the_on_screen_slider_decides() {
+        let s = Shared::new(Config { manual_chatmix: 1.0, ..Config::default() });
+        assert_eq!(s.lock().balance().game, 0.0);
+        s.lock().headset = Some(Headset { name: "x".into(), game: 100, chat: 40, battery: None, charging: false });
+        assert_eq!(s.lock().balance(), Balance { game: 1.0, chat: 0.4 });
+        s.lock().config.use_wheel = false;
+        assert_eq!(s.lock().balance().game, 0.0);
+    }
+}
