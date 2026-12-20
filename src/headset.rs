@@ -37,7 +37,7 @@ const LOOK_AGAIN: Duration = Duration::from_secs(3);
 
 pub fn spawn(shared: Shared) {
     std::thread::Builder::new()
-        .name("mixwheel-headset".into())
+        .name("rustymix-headset".into())
         .spawn(move || run(&shared))
         .expect("headset thread");
 }

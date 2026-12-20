@@ -395,7 +395,7 @@ fn icon(path: &'static str, color: Hsla) -> Icon {
     Icon::new(IconName::Info).path(path).small().text_color(color)
 }
 
-/// The mixwheel mark: a ring half Game, half Chat, around a dot.
+/// The rustymix mark: a ring half Game, half Chat, around a dot.
 fn logo(p: &Palette) -> impl IntoElement {
     let ring = |color: Hsla| div().size(px(18.)).rounded_full().border_2().border_color(color);
     div()
@@ -465,7 +465,7 @@ impl MixerWindow {
             .gap_2p5()
             .items_center()
             .child(logo(p))
-            .child(div().text_sm().font_semibold().child("mixwheel"))
+            .child(div().text_sm().font_semibold().child("rustymix"))
             .child(div().flex_1())
             .child(self.theme_switch(current, p, "title", cx))
     }
@@ -1000,7 +1000,7 @@ impl MixerWindow {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(v_flex().flex_1().child(div().text_sm().child("Quit mixwheel")).child(div().text_xs().text_color(p.text_secondary).child("Every app gets its own volume back. Closing the window keeps mixwheel running by the clock.")))
+                    .child(v_flex().flex_1().child(div().text_sm().child("Quit rustymix")).child(div().text_xs().text_color(p.text_secondary).child("Every app gets its own volume back. Closing the window keeps rustymix running by the clock.")))
                     .child(
                         div()
                             .id("quit")

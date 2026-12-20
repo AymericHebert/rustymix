@@ -1,8 +1,8 @@
 name: Release
 
-# Push a tag like v0.1.0: builds mixwheel.exe for x64 and arm64, zips each with the licence and the README, and publishes a GitHub
-# release with the zips and their SHA-256. rustyfiles installs the add-on from these zips (its id is "mixwheel", so the zip has
-# mixwheel.exe at its top), checking the SHA-256 against its own list (addons.json).
+# Push a tag like v0.1.0: builds rustymix.exe for x64 and arm64, zips each with the licence and the README, and publishes a GitHub
+# release with the zips and their SHA-256. rustyfiles installs the add-on from these zips (its id is "rustymix", so the zip has
+# rustymix.exe at its top), checking the SHA-256 against its own list (addons.json).
 # Or by hand: Actions > Release > Run workflow. It takes the version from Cargo.toml and makes the tag itself.
 on:
   push:
@@ -45,8 +45,8 @@ jobs:
         run: |
           $v = '${{ steps.ver.outputs.v }}'
           New-Item -ItemType Directory pack | Out-Null
-          Copy-Item target/${{ matrix.target }}/release/mixwheel.exe, LICENSE, README.md pack
-          $zip = "mixwheel-$v-${{ matrix.arch }}.zip"
+          Copy-Item target/${{ matrix.target }}/release/rustymix.exe, LICENSE, README.md pack
+          $zip = "rustymix-$v-${{ matrix.arch }}.zip"
           Compress-Archive -Path pack/* -DestinationPath $zip
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           "$hash  $zip" | Out-File -Encoding ascii "$zip.sha256"
@@ -54,7 +54,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.arch }}
-          path: mixwheel-*.zip*
+          path: rustymix-*.zip*
 
   release:
     needs: build
@@ -71,8 +71,8 @@ jobs:
         run: |
           v=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
           cd out
-          notes="mixwheel $v, a rustyfiles add-on. Install it from rustyfiles' Settings > Add-ons once it is listed there.
+          notes="rustymix $v, a rustyfiles add-on. Install it from rustyfiles' Settings > Add-ons once it is listed there.
 
           SHA-256 and size (for addons.json):
-          $(for f in mixwheel-*.zip; do echo "- $f: $(sha256sum "$f" | cut -d' ' -f1), $(stat -c%s "$f") bytes"; done)"
-          gh release create "v$v" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "mixwheel $v" --notes "$notes" mixwheel-*.zip mixwheel-*.zip.sha256
+          $(for f in rustymix-*.zip; do echo "- $f: $(sha256sum "$f" | cut -d' ' -f1), $(stat -c%s "$f") bytes"; done)"
+          gh release create "v$v" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "rustymix $v" --notes "$notes" rustymix-*.zip rustymix-*.zip.sha256

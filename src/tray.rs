@@ -11,7 +11,7 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 use crate::Wake;
 
 pub fn create(tx: UnboundedSender<Wake>) -> Option<TrayIcon> {
-    let open = MenuItem::new("Open mixwheel", true, None);
+    let open = MenuItem::new("Open rustymix", true, None);
     let quit = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
     menu.append(&open).ok()?;
@@ -20,7 +20,7 @@ pub fn create(tx: UnboundedSender<Wake>) -> Option<TrayIcon> {
 
     let tray = match TrayIconBuilder::new()
         .with_icon(icon())
-        .with_tooltip("mixwheel")
+        .with_tooltip("rustymix")
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .build()

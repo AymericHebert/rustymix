@@ -70,10 +70,10 @@ impl Shared {
 }
 
 pub fn config_path() -> Option<PathBuf> {
-    if let Some(d) = std::env::var_os("MIXWHEEL_CONFIG_DIR").filter(|d| !d.is_empty()) {
+    if let Some(d) = std::env::var_os("RUSTYMIX_CONFIG_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(d).join("config.json"));
     }
-    Some(dirs::config_dir()?.join("mixwheel").join("config.json"))
+    Some(dirs::config_dir()?.join("rustymix").join("config.json"))
 }
 
 pub fn load_config() -> Config {
@@ -106,9 +106,9 @@ mod tests {
 
     #[test]
     fn the_config_survives_a_round_trip() {
-        let dir = std::env::temp_dir().join(format!("mixwheel-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustymix-test-{}", std::process::id()));
         // SAFETY: the only test that touches the environment
-        unsafe { std::env::set_var("MIXWHEEL_CONFIG_DIR", &dir) };
+        unsafe { std::env::set_var("RUSTYMIX_CONFIG_DIR", &dir) };
         let mut c = Config::default();
         c.assign.insert("cs2.exe".into(), Category::Aux);
         c.channel_mut(Category::Media).volume = 0.3;

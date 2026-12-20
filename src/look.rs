@@ -1,9 +1,9 @@
-//! How mixwheel looks: rustyfiles' palette, its accent and its HyperGlass, so the mixer reads as a part of the file
+//! How rustymix looks: rustyfiles' palette, its accent and its HyperGlass, so the mixer reads as a part of the file
 //! manager. The palette, the accent shades, the glass washes and the reading of rustyfiles' `settings.toml` are taken from
 //! HyperTask (gelenmedya/hypertask, MIT, `src/look/`), which copies them from rustyfiles itself: an add-on is a program of
 //! its own and can't link rustyfiles' crates. Keep them in step when rustyfiles changes its palette.
 //!
-//! Light or dark is mixwheel's own choice (System, Light, Dark: `model::ThemeChoice`); the accent is the one rustyfiles
+//! Light or dark is rustymix's own choice (System, Light, Dark: `model::ThemeChoice`); the accent is the one rustyfiles
 //! wears (the colour chosen in its Settings, else Windows' accent), and the glass looks as rustyfiles' Settings › HyperGlass
 //! says.
 
@@ -99,7 +99,7 @@ pub fn parse_hex(text: &str) -> Option<u32> {
 
 // ---------------------------------------------------------------- the palette
 
-/// rustyfiles' palette (`crates/rf-app/src/theme.rs`, `Palette::light` and `dark`), the keys mixwheel draws with.
+/// rustyfiles' palette (`crates/rf-app/src/theme.rs`, `Palette::light` and `dark`), the keys rustymix draws with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub dark: bool,
@@ -230,7 +230,7 @@ pub fn glass_washes(dark: bool, surface: u8) -> (f32, f32) {
 /// rustyfiles' own HyperGlass defaults (frost, tint, refraction, saturation, surface), for keys its settings don't have.
 pub const HG_DEFAULT: [u8; 5] = [52, 50, 67, 62, 50];
 
-/// What mixwheel follows of rustyfiles' `settings.toml`: never written, rustyfiles owns that file.
+/// What rustymix follows of rustyfiles' `settings.toml`: never written, rustyfiles owns that file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RfLook {
     /// The user's own accent as 0xRRGGBB; `None` means Windows' accent.

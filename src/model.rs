@@ -30,7 +30,7 @@ impl Category {
     }
 }
 
-/// mixwheel's light or dark look. `System` follows Windows' app mode (Settings › Personalization › Colors).
+/// rustymix's light or dark look. `System` follows Windows' app mode (Settings › Personalization › Colors).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemeChoice {
     #[default]
@@ -81,7 +81,7 @@ impl Default for Channel {
     }
 }
 
-/// Everything that is kept between runs (`%APPDATA%\mixwheel\config.json`).
+/// Everything that is kept between runs (`%APPDATA%\rustymix\config.json`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {

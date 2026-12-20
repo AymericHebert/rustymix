@@ -1,8 +1,8 @@
-//! mixwheel: a rustyfiles add-on. Puts every app in Game, Chat, Media or Aux, gives each a volume, and lets the SteelSeries
+//! rustymix: a rustyfiles add-on. Puts every app in Game, Chat, Media or Aux, gives each a volume, and lets the SteelSeries
 //! Arctis 7+ ChatMix wheel balance Game against Chat, as SteelSeries Sonar does, without its virtual devices. Its window is
 //! drawn as rustyfiles draws its own (gpui-kit on rustyfiles' GPUI, HyperGlass behind it).
 //!
-//! `mixwheel` opens the window; `mixwheel --tray` (how Windows starts it, if asked to) stays in the notification area.
+//! `rustymix` opens the window; `rustymix --tray` (how Windows starts it, if asked to) stays in the notification area.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -39,13 +39,13 @@ pub enum Wake {
 }
 
 /// The app's own state, beside its window.
-struct Mixwheel {
+struct Rustymix {
     shared: Shared,
     window: Option<AnyWindowHandle>,
     quitting: bool,
 }
 
-impl Global for Mixwheel {}
+impl Global for Rustymix {}
 
 #[cfg(windows)]
 struct Tray(#[allow(dead_code)] tray_icon::TrayIcon);
@@ -85,17 +85,17 @@ fn main() {
 
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
-        cx.set_global(Mixwheel { shared: shared.clone(), window: None, quitting: false });
+        cx.set_global(Rustymix { shared: shared.clone(), window: None, quitting: false });
 
         #[cfg(windows)]
         if let Some(t) = tray::create(tx.clone()) {
             cx.set_global(Tray(t));
         }
 
-        // Closing the window keeps mixwheel by the clock, where the wheel keeps working. Without the icon (away from
+        // Closing the window keeps rustymix by the clock, where the wheel keeps working. Without the icon (away from
         // Windows) there is nowhere to come back from, so it quits.
         cx.on_window_closed(|cx, _| {
-            cx.global_mut::<Mixwheel>().window = None;
+            cx.global_mut::<Rustymix>().window = None;
             if !cfg!(windows) || !cx.has_global::<TrayPresent>() {
                 shutdown(cx);
             }
@@ -154,7 +154,7 @@ async fn save_if_changed(shared: &Shared, executor: &BackgroundExecutor) {
 
 /// Brings the window up, opening it if it is closed.
 fn open_mixer(cx: &mut App) {
-    if let Some(handle) = cx.global::<Mixwheel>().window
+    if let Some(handle) = cx.global::<Rustymix>().window
         && handle
             .update(cx, |_, window, cx| {
                 window.activate_window();
@@ -164,21 +164,21 @@ fn open_mixer(cx: &mut App) {
     {
         return;
     }
-    let shared = cx.global::<Mixwheel>().shared.clone();
+    let shared = cx.global::<Rustymix>().shared.clone();
     let base = TitleBar::window_options();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1120.), px(720.)), cx))),
         window_min_size: Some(size(px(860.), px(560.))),
-        titlebar: base.titlebar.map(|t| TitlebarOptions { title: Some("mixwheel".into()), ..t }),
+        titlebar: base.titlebar.map(|t| TitlebarOptions { title: Some("rustymix".into()), ..t }),
         window_background: WindowBackgroundAppearance::MicaBackdrop,
-        app_id: Some("mixwheel".into()),
+        app_id: Some("rustymix".into()),
         ..base
     };
     let opening = gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| window::MixerWindow::new(shared, window, cx)));
     cx.spawn(async move |cx| match opening.await {
         Ok((handle, _)) => {
             cx.update(|cx| {
-                cx.global_mut::<Mixwheel>().window = Some(handle);
+                cx.global_mut::<Rustymix>().window = Some(handle);
                 cx.activate(true);
             });
         }
@@ -189,7 +189,7 @@ fn open_mixer(cx: &mut App) {
 
 /// Gives every app its own volume back (without the categories and the wheel), saves, and ends the program.
 pub fn shutdown(cx: &mut App) {
-    let state = cx.global_mut::<Mixwheel>();
+    let state = cx.global_mut::<Rustymix>();
     if state.quitting {
         return;
     }
@@ -208,7 +208,7 @@ pub fn shutdown(cx: &mut App) {
     .detach();
 }
 
-/// Away from Windows there is no audio engine: made-up apps and, with `MIXWHEEL_DEMO_WHEEL`, a pretend headset, so the
+/// Away from Windows there is no audio engine: made-up apps and, with `RUSTYMIX_DEMO_WHEEL`, a pretend headset, so the
 /// window can be tried.
 #[cfg(not(windows))]
 mod demo {
@@ -217,7 +217,7 @@ mod demo {
     pub fn spawn(shared: Shared) {
         std::thread::spawn(move || {
             let apps = ["cs2.exe", "steam.exe", "discord.exe", "spotify.exe", "firefox.exe", "obs64.exe", crate::model::SYSTEM_SOUNDS];
-            let wheel = std::env::var_os("MIXWHEEL_DEMO_WHEEL").is_some();
+            let wheel = std::env::var_os("RUSTYMIX_DEMO_WHEEL").is_some();
             let mut t = 0.0f32;
             loop {
                 {

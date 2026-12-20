@@ -40,7 +40,7 @@ struct Session {
 
 pub fn spawn(shared: Shared) {
     std::thread::Builder::new()
-        .name("mixwheel-audio".into())
+        .name("rustymix-audio".into())
         .spawn(move || {
             if let Err(e) = run(&shared) {
                 log::error!("audio engine: {e}");

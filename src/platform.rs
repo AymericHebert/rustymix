@@ -9,14 +9,14 @@ mod imp {
     use windows::core::w;
 
     const RUN_KEY: windows::core::PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-    const RUN_VALUE: windows::core::PCWSTR = w!("mixwheel");
+    const RUN_VALUE: windows::core::PCWSTR = w!("rustymix");
 
     /// `true` if this is the only copy: it then calls `on_show` each time another copy is started (rustyfiles' Open button on an
     /// already running mixer brings its window up). `false` if another copy runs: it has been asked to show itself, and this one
     /// should end.
     pub fn single_instance(on_show: impl Fn() + Send + 'static) -> bool {
         unsafe {
-            let Ok(event) = CreateEventW(None, false, false, w!(r"Local\mixwheel-show")) else { return true };
+            let Ok(event) = CreateEventW(None, false, false, w!(r"Local\rustymix-show")) else { return true };
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 let _ = SetEvent(event);
                 let _ = CloseHandle(event);
@@ -24,7 +24,7 @@ mod imp {
             }
             let raw = event.0 as usize;
             std::thread::Builder::new()
-                .name("mixwheel-show".into())
+                .name("rustymix-show".into())
                 .spawn(move || {
                     let event = HANDLE(raw as *mut _);
                     while WaitForSingleObject(event, INFINITE) == WAIT_OBJECT_0 {
