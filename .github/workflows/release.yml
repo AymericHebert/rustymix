@@ -3,9 +3,11 @@ name: Release
 # Push a tag like v0.1.0: builds mixwheel.exe for x64 and arm64, zips each with the licence and the README, and publishes a GitHub
 # release with the zips and their SHA-256. rustyfiles installs the add-on from these zips (its id is "mixwheel", so the zip has
 # mixwheel.exe at its top), checking the SHA-256 against its own list (addons.json).
+# Or by hand: Actions > Release > Run workflow. It takes the version from Cargo.toml and makes the tag itself.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -29,18 +31,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      - name: Version matches the tag
+      - name: Version
+        id: ver
         shell: pwsh
         run: |
-          $v = '${{ github.ref_name }}'.TrimStart('v')
           $crate = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          if ($v -ne $crate) { throw "tag $v but Cargo.toml says $crate" }
+          if ('${{ github.ref_type }}' -eq 'tag' -and '${{ github.ref_name }}'.TrimStart('v') -ne $crate) { throw "tag ${{ github.ref_name }} but Cargo.toml says $crate" }
+          "v=$crate" | Out-File -Append -Encoding ascii $env:GITHUB_OUTPUT
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Zip
         shell: pwsh
         run: |
-          $v = '${{ github.ref_name }}'.TrimStart('v')
+          $v = '${{ steps.ver.outputs.v }}'
           New-Item -ItemType Directory pack | Out-Null
           Copy-Item target/${{ matrix.target }}/release/mixwheel.exe, LICENSE, README.md pack
           $zip = "mixwheel-$v-${{ matrix.arch }}.zip"
@@ -57,16 +60,19 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
+          path: out
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          v="${GITHUB_REF_NAME#v}"
+          v=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          cd out
           notes="mixwheel $v, a rustyfiles add-on. Install it from rustyfiles' Settings > Add-ons once it is listed there.
 
           SHA-256 and size (for addons.json):
           $(for f in mixwheel-*.zip; do echo "- $f: $(sha256sum "$f" | cut -d' ' -f1), $(stat -c%s "$f") bytes"; done)"
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "mixwheel $v" --notes "$notes" mixwheel-*.zip mixwheel-*.zip.sha256
+          gh release create "v$v" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "mixwheel $v" --notes "$notes" mixwheel-*.zip mixwheel-*.zip.sha256
