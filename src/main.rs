@@ -175,7 +175,20 @@ fn open_mixer(cx: &mut App) {
         app_id: Some("rustymix".into()),
         ..base
     };
-    let opening = gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| window::MixerWindow::new(shared, window, cx)));
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+        let close_shared = shared.clone();
+        window.on_window_should_close(cx, move |window, cx| {
+            let keep_in_tray = cx.has_global::<TrayPresent>() && close_shared.lock().config.close_to_tray;
+            if keep_in_tray {
+                // Intercept the close before GPUI destroys the only window; the tray icon can reopen it.
+                window.minimize_window();
+                false
+            } else {
+                true
+            }
+        });
+        cx.new(|cx| window::MixerWindow::new(shared, window, cx))
+    });
     cx.spawn(async move |cx| match opening.await {
         Ok((handle, _)) => {
             cx.update(|cx| {
