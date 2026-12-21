@@ -153,7 +153,8 @@ impl MixerWindow {
         subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| this.refresh_look(window, cx)));
 
         let sources = Sources::default();
-        let look = look::resolve(&sources, config.theme.is_dark(look::is_dark(window.appearance())));
+        let base_look = look::resolve(&sources, config.theme.is_dark(look::is_dark(window.appearance())));
+        let look = if config.hyperglass_enabled { base_look } else { look::opaque(base_look) };
         look::apply(&look, window, cx);
 
         let mut this = MixerWindow {
@@ -194,7 +195,14 @@ impl MixerWindow {
 
     fn refresh_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let base = look::resolve(&self.sources, self.dark(window));
-        let next = if self.glass_shown { look::over_glass(base, self.sources.rf.hg[4]) } else { base };
+        let hyperglass_enabled = self.shared.lock().config.hyperglass_enabled;
+        let next = if self.glass_shown {
+            look::over_glass(base, self.sources.rf.hg[4])
+        } else if !hyperglass_enabled {
+            look::opaque(base)
+        } else {
+            base
+        };
         if next != self.look {
             self.look = next;
             look::apply(&next, window, cx);
