@@ -1,21 +1,16 @@
 name: Release
 
-# Push a tag like v0.1.0: builds rustymix.exe for x64 and arm64, zips each with the licence and the README, and publishes a GitHub
-# release with the zips and their SHA-256. rustyfiles installs the add-on from these zips (its id is "rustymix", so the zip has
-# rustymix.exe at its top), checking the SHA-256 against its own list (addons.json).
-# Or by hand: Actions > Release > Run workflow. It takes the version from Cargo.toml and makes the tag itself.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: windows-latest
-    continue-on-error: ${{ matrix.arch == 'arm64' }}
     strategy:
       matrix:
         include:
@@ -31,48 +26,36 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      - name: Version
-        id: ver
-        shell: pwsh
-        run: |
-          $crate = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          if ('${{ github.ref_type }}' -eq 'tag' -and '${{ github.ref_name }}'.TrimStart('v') -ne $crate) { throw "tag ${{ github.ref_name }} but Cargo.toml says $crate" }
-          "v=$crate" | Out-File -Append -Encoding ascii $env:GITHUB_OUTPUT
-      - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Zip
-        shell: pwsh
-        run: |
-          $v = '${{ steps.ver.outputs.v }}'
-          New-Item -ItemType Directory pack | Out-Null
-          Copy-Item target/${{ matrix.target }}/release/rustymix.exe, LICENSE, README.md pack
-          $zip = "rustymix-$v-${{ matrix.arch }}.zip"
-          Compress-Archive -Path pack/* -DestinationPath $zip
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          "$hash  $zip" | Out-File -Encoding ascii "$zip.sha256"
-          "$zip size: $((Get-Item $zip).Length) bytes, sha256: $hash"
+      - run: cargo build --release --locked --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.arch }}
-          path: rustymix-*.zip*
+          path: target/${{ matrix.target }}/release/rustymix.exe
+          if-no-files-found: error
 
   release:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          merge-multiple: true
-          path: out
+          path: builds
+      - name: Package and verify both architectures
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          args=()
+          if [[ "$REF_TYPE" == tag ]]; then args+=(--tag "$REF_NAME"); fi
+          python3 .github/package.py "${args[@]}" --x64 builds/x64/rustymix.exe --arm64 builds/arm64/rustymix.exe
+          (cd dist && sha256sum --check *.sha256)
+          echo "TAG=v$(jq -r .version dist/addons-entry.json)" >> "$GITHUB_ENV"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          v=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
-          cd out
-          notes="rustymix $v, a rustyfiles add-on. Install it from rustyfiles' Settings > Add-ons once it is listed there.
-
-          SHA-256 and size (for addons.json):
-          $(for f in rustymix-*.zip; do echo "- $f: $(sha256sum "$f" | cut -d' ' -f1), $(stat -c%s "$f") bytes"; done)"
-          gh release create "v$v" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "rustymix $v" --notes "$notes" rustymix-*.zip rustymix-*.zip.sha256
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "RustyMix $TAG" \
+            --generate-notes --notes "Download the ZIP for your Windows processor, extract it and run rustymix.exe." dist/*

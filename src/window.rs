@@ -1,6 +1,4 @@
-//! The window (design A): rustyfiles' frame with HyperGlass behind it, a title bar with the theme switch, a side bar
-//! (Mixer, Apps, Headset, Settings) and the page. The Mixer page has the ChatMix strip and the four categories, each with
-//! its volume, its mute and the apps playing in it; an app is moved by dragging it to another category.
+//! Mixer, app assignments, headset controls and settings in the rustyfiles window frame.
 //!
 //! Nothing here waits: the engine and the headset reader run on their own threads and meet the window in `Shared`, which
 //! is held only to copy in or out.
