@@ -153,7 +153,8 @@ impl MixerWindow {
         subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| this.refresh_look(window, cx)));
 
         let sources = Sources::default();
-        let look = look::resolve(&sources, config.theme.is_dark(look::is_dark(window.appearance())));
+        let base_look = look::resolve(&sources, config.theme.is_dark(look::is_dark(window.appearance())));
+        let look = if config.hyperglass_enabled { base_look } else { look::opaque(base_look) };
         look::apply(&look, window, cx);
 
         let mut this = MixerWindow {
@@ -194,7 +195,14 @@ impl MixerWindow {
 
     fn refresh_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let base = look::resolve(&self.sources, self.dark(window));
-        let next = if self.glass_shown { look::over_glass(base, self.sources.rf.hg[4]) } else { base };
+        let hyperglass_enabled = self.shared.lock().config.hyperglass_enabled;
+        let next = if self.glass_shown {
+            look::over_glass(base, self.sources.rf.hg[4])
+        } else if !hyperglass_enabled {
+            look::opaque(base)
+        } else {
+            base
+        };
         if next != self.look {
             self.look = next;
             look::apply(&next, window, cx);
@@ -206,6 +214,18 @@ impl MixerWindow {
     fn set_theme(&mut self, theme: ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
         self.change(|c| c.theme = theme);
         self.refresh_look(window, cx);
+    }
+
+    fn set_hyperglass(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.change(|c| c.hyperglass_enabled = enabled);
+        if enabled {
+            self.start_glass(window, cx);
+        } else {
+            self.glass.stop();
+            self.glass_shown = false;
+            self.refresh_look(window, cx);
+        }
+        cx.notify();
     }
 
     /// rustyfiles' accent and HyperGlass look, read now and every few seconds (off this thread), so a change made in
@@ -233,7 +253,10 @@ impl MixerWindow {
     /// HyperGlass, as rustyfiles and HyperTask start it: Mica while the engine starts, transparent with rustyfiles' washes
     /// once it draws, Mica for good if it fails.
     fn start_glass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !Glass::AVAILABLE || std::env::var_os("RUSTYFILES_NO_BACKDROP").is_some() {
+        if !self.shared.lock().config.hyperglass_enabled
+            || !Glass::AVAILABLE
+            || std::env::var_os("RUSTYFILES_NO_BACKDROP").is_some()
+        {
             return;
         }
         Glass::set_look(self.sources.rf.hg, self.sources.rf.hg_freeze_behind);
@@ -373,7 +396,7 @@ fn slider_now(state: &Entity<SliderState>, cx: &App) -> f32 {
 }
 
 /// The window's HWND (0 elsewhere or without one), for HyperGlass.
-fn hwnd_of(window: &Window) -> isize {
+pub(crate) fn hwnd_of(window: &Window) -> isize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
@@ -423,7 +446,7 @@ impl Render for MixerWindow {
             .size_full()
             .bg(p.window_bg)
             .text_color(p.text)
-            .child(TitleBar::new().bg(p.titlebar_bg).border_color(transparent_black()).child(self.title_bar(&f, &p, cx)))
+            .child(TitleBar::new().bg(p.titlebar_bg).border_color(transparent_black()).child(self.title_bar(&p)))
             .child(
                 h_flex()
                     .flex_1()
@@ -455,8 +478,7 @@ impl Render for MixerWindow {
 }
 
 impl MixerWindow {
-    fn title_bar(&self, f: &Frame, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = f.config.theme;
+    fn title_bar(&self, p: &Palette) -> impl IntoElement {
         h_flex()
             .w_full()
             .h_full()
@@ -467,11 +489,10 @@ impl MixerWindow {
             .child(logo(p))
             .child(div().text_sm().font_semibold().child("rustymix"))
             .child(div().flex_1())
-            .child(self.theme_switch(current, p, "title", cx))
     }
 
-    /// System · Light · Dark, as a segmented control. In the title bar and on the Settings page.
-    fn theme_switch(&self, current: ThemeChoice, p: &Palette, place: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+    /// System · Light · Dark, as a segmented control in Settings.
+    fn theme_switch(&self, current: ThemeChoice, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let pp = *p;
         h_flex()
             .p(px(3.))
@@ -483,7 +504,7 @@ impl MixerWindow {
             .children(ThemeChoice::ALL.into_iter().map(move |t| {
                 let on = t == current;
                 div()
-                    .id((place, t as usize))
+                    .id(("theme", t as usize))
                     .h(px(26.))
                     .px(px(10.))
                     .rounded(px(6.))
@@ -957,6 +978,8 @@ impl MixerWindow {
 
     fn settings_page(&self, f: &Frame, p: &Palette, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let start = f.config.start_with_windows;
+        let hyperglass = f.config.hyperglass_enabled;
+        let close_to_tray = f.config.close_to_tray;
         v_flex()
             .gap_4()
             .child(div().text_xl().font_semibold().child("Settings"))
@@ -967,7 +990,31 @@ impl MixerWindow {
                     .items_center()
                     .gap_3()
                     .child(v_flex().flex_1().child(div().text_sm().child("Theme")).child(div().text_xs().text_color(p.text_secondary).child("System follows Windows’ light or dark mode")))
-                    .child(self.theme_switch(f.config.theme, p, "settings", cx)),
+                    .child(self.theme_switch(f.config.theme, p, cx)),
+            )
+            .child(
+                tile(p)
+                    .p_4()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(v_flex().flex_1().child(div().text_sm().child("HyperGlass")).child(div().text_xs().text_color(p.text_secondary).child("Use the live frosted-glass backdrop. Turn off to use the normal window background.")))
+                    .child(Switch::new("hyperglass").checked(hyperglass).on_click(cx.listener(|this, on: &bool, window, cx| {
+                        this.set_hyperglass(*on, window, cx);
+                    }))),
+            )
+            .child(
+                tile(p)
+                    .p_4()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(v_flex().flex_1().child(div().text_sm().child("Close to tray")).child(div().text_xs().text_color(p.text_secondary).child("Keep rustymix running in the notification area when the window is closed.")))
+                    .child(Switch::new("close-to-tray").checked(close_to_tray).on_click(cx.listener(|this, on: &bool, _, cx| {
+                        let on = *on;
+                        this.change(|c| c.close_to_tray = on);
+                        cx.notify();
+                    }))),
             )
             .child(
                 tile(p)

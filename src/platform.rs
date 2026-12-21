@@ -3,7 +3,8 @@
 
 #[cfg(windows)]
 mod imp {
-    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0, HWND};
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOW};
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW};
     use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
     use windows::core::w;
@@ -36,6 +37,14 @@ mod imp {
         }
     }
 
+    /// Hides or restores the existing HWND without destroying GPUI's window state.
+    pub fn set_window_visible(hwnd: isize, visible: bool) {
+        if hwnd == 0 { return; }
+        unsafe {
+            ShowWindow(HWND(hwnd as *mut _), if visible { SW_SHOW } else { SW_HIDE });
+        }
+    }
+
     /// Puts this program (as it is now: an update moves it to a new folder, so this is written again at every start) in the
     /// user's Run key, or takes it out.
     pub fn set_start_with_windows(on: bool) -> Result<(), String> {
@@ -59,6 +68,8 @@ mod imp {
     pub fn single_instance(_on_show: impl Fn() + Send + 'static) -> bool {
         true
     }
+
+    pub fn set_window_visible(_hwnd: isize, _visible: bool) {}
 
     pub fn set_start_with_windows(_on: bool) -> Result<(), String> {
         Ok(())

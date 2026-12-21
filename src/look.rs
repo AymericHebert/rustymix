@@ -332,6 +332,16 @@ pub fn resolve(s: &Sources, dark: bool) -> Look {
     Look { palette, material: WindowBackgroundAppearance::MicaBackdrop }
 }
 
+/// A fully opaque window when HyperGlass is disabled. Do not leave Mica active: it is translucent itself.
+pub fn opaque(mut look: Look) -> Look {
+    look.palette.window_bg.a = 1.0;
+    look.palette.titlebar_bg.a = 1.0;
+    look.palette.sidebar_bg.a = 1.0;
+    look.palette.content_bg.a = 1.0;
+    look.material = WindowBackgroundAppearance::Opaque;
+    look
+}
+
 /// The look while HyperGlass runs behind the window: the washes at rustyfiles' surface strength, the side and title bars
 /// clear, and the window itself transparent so the glass shows through.
 pub fn over_glass(mut look: Look, surface: u8) -> Look {
@@ -448,6 +458,16 @@ mod tests {
         let g = over_glass(resolve(&Sources::default(), true), 50);
         assert_eq!(g.material, WindowBackgroundAppearance::Transparent);
         assert_eq!(g.palette.sidebar_bg.a, 0.0);
+    }
+
+    #[test]
+    fn disabling_glass_makes_the_window_fully_opaque() {
+        let solid = opaque(resolve(&Sources::default(), false));
+        assert_eq!(solid.material, WindowBackgroundAppearance::Opaque);
+        assert_eq!(solid.palette.window_bg.a, 1.0);
+        assert_eq!(solid.palette.titlebar_bg.a, 1.0);
+        assert_eq!(solid.palette.sidebar_bg.a, 1.0);
+        assert_eq!(solid.palette.content_bg.a, 1.0);
     }
 
     #[test]
