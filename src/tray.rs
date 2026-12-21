@@ -19,7 +19,7 @@ pub fn create(tx: UnboundedSender<Wake>) -> Option<TrayIcon> {
     menu.append(&quit).ok()?;
 
     let tray = match TrayIconBuilder::new()
-        .with_icon(icon())
+        .with_icon(Icon::from_resource(1, Some((32, 32))).ok()?)
         .with_tooltip("rustymix")
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
@@ -51,29 +51,4 @@ pub fn create(tx: UnboundedSender<Wake>) -> Option<TrayIcon> {
     });
     MenuEvent::set_event_handler(Some(handler));
     Some(tray)
-}
-
-/// A ring split orange (Game) and blue (Chat) around a white dot: drawn here, so there is no image file to ship.
-fn icon() -> Icon {
-    const N: u32 = 32;
-    let mut rgba = vec![0u8; (N * N * 4) as usize];
-    let c = (N as f32 - 1.0) / 2.0;
-    for y in 0..N {
-        for x in 0..N {
-            let (dx, dy) = (x as f32 - c, y as f32 - c);
-            let d = (dx * dx + dy * dy).sqrt();
-            let i = ((y * N + x) * 4) as usize;
-            let px = if d <= 4.5 {
-                Some([255, 255, 255])
-            } else if (10.0..=15.0).contains(&d) {
-                Some(if dx < 0.0 { [0xff, 0x9f, 0x5a] } else { [0x60, 0xcd, 0xff] })
-            } else {
-                None
-            };
-            if let Some([r, g, b]) = px {
-                rgba[i..i + 4].copy_from_slice(&[r, g, b, 255]);
-            }
-        }
-    }
-    Icon::from_rgba(rgba, N, N).expect("a 32×32 icon")
 }

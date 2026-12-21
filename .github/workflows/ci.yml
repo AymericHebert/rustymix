@@ -1,12 +1,13 @@
 name: CI
 
-# Every push and pull request: the tests, and a release build on Windows (the audio engine, the headset reader and the
-# notification-area icon are Windows-only code, and only a Windows build compiles them).
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   windows:
@@ -23,6 +24,8 @@ jobs:
         run: cargo clippy --locked --release
       - name: Release build
         run: cargo build --release --locked
+      - name: Check add-on packaging
+        run: python .github/package.py --x64 target/release/rustymix.exe
       - uses: actions/upload-artifact@v4
         with:
           name: rustymix-x64

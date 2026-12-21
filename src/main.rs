@@ -1,5 +1,5 @@
-//! rustymix: a rustyfiles add-on. Puts every app in Game, Chat, Media or Aux, gives each a volume, and lets the SteelSeries
-//! Arctis 7+ ChatMix wheel balance Game against Chat, as SteelSeries Sonar does, without its virtual devices. Its window is
+//! rustymix mixes Game, Chat, Media and Aux on any Windows output. Balance Game and Chat with the on-screen slider
+//! or a compatible SteelSeries ChatMix wheel. Its window is
 //! drawn as rustyfiles draws its own (gpui-kit on rustyfiles' GPUI, HyperGlass behind it).
 //!
 //! `rustymix` opens the window; `rustymix --tray` (how Windows starts it, if asked to) stays in the notification area.
