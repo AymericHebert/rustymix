@@ -37,7 +37,7 @@ fn main() {
     let png = decode_base64(ICON_PNG);
     let mut ico = Vec::with_capacity(22 + png.len());
     ico.extend_from_slice(&[0, 0, 1, 0, 1, 0]); // ICONDIR
-    ico.extend_from_slice(&[0, 0, 0, 0, 1, 0, 32, 0]); // 32x32, 1 plane, 32 bpp
+    ico.extend_from_slice(&[32, 32, 0, 0, 1, 0, 32, 0]); // 32x32, 1 plane, 32 bpp
     ico.extend_from_slice(&(png.len() as u32).to_le_bytes());
     ico.extend_from_slice(&22u32.to_le_bytes());
     ico.extend_from_slice(&png);
@@ -47,7 +47,7 @@ fn main() {
     fs::write(&icon, ico).expect("write application icon");
     let resource = out.join("rustymix.rc");
     let compiled = out.join("rustymix.res");
-    let icon_path = icon.display().to_string().replace('\\\\', "/");
+    let icon_path = icon.display().to_string().replace('\\', "/");
     fs::write(&resource, format!("1 ICON \"{icon_path}\"\\n")).expect("write Windows resource script");
 
     let status = Command::new("rc.exe")
