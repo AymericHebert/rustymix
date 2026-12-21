@@ -20,7 +20,7 @@
     }
   },
   "icon": "https://raw.githubusercontent.com/YOUR_GITHUB_NAME/rustymix/v0.2.0/docs/icon.png",
-  "summary": "A Sonar-style mixer: Game, Chat, Media and Aux volumes, balanced by the Arctis 7+ ChatMix wheel",
-  "description": "Drawn like rustyfiles itself, with HyperGlass, rustyfiles' accent and its own System, Light or Dark theme. Puts every app in Game, Chat, Media or Aux, with a volume and a mute for each category and a volume for each app inside it. The ChatMix wheel of a SteelSeries Arctis 7+ (7P+, 7X+, Destiny) balances Game against Chat, as Sonar does, read straight from the headset's dongle; without the headset the balance is a slider on screen. It uses Windows' own per-app volumes: no driver, no virtual devices, no administrator rights.",
+  "summary": "A Sonar-style mixer: Game, Chat, Media and Aux volumes, with optional SteelSeries ChatMix support",
+  "description": "Drawn like rustyfiles itself, with HyperGlass, rustyfiles' accent and its own System, Light or Dark theme. Puts every app in Game, Chat, Media or Aux, with a volume and a mute for each category and a volume for each app inside it. The ChatMix wheel of a SteelSeries Arctis 7+ (7P+, 7X+, Destiny) balances Game against Chat, as Sonar does, read straight from the headset's dongle; the on-screen slider works with any headset. Search and filter apps, or hide them to mute them and remove them from the mixer. It uses Windows' own per-app volumes: no driver, no virtual devices, no administrator rights.",
   "usage": "Open it with the Open button and drag apps between the columns. Closing the window keeps it running in the notification area, where the wheel keeps working; Quit gives every app its own volume back. Turn SteelSeries Sonar off while you use it."
 }

@@ -3,7 +3,7 @@ name = "rustymix"
 version = "0.2.0"
 edition = "2024"
 license = "MIT"
-description = "A rustyfiles add-on: a Sonar-style mixer with Game, Chat, Media and Aux volumes, driven by the SteelSeries Arctis 7+ ChatMix wheel"
+description = "A rustyfiles add-on: a Sonar-style mixer with Game, Chat, Media and Aux volumes, with optional SteelSeries ChatMix wheel support"
 publish = false
 
 [[bin]]
@@ -40,6 +40,9 @@ windows = { version = "0.62", features = [
     "Win32_Security",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
 
 [profile.dev.package."*"]
 opt-level = 2

@@ -1,7 +1,7 @@
 //! The engine: finds every app's audio session on every playback device and sets its volume to category × wheel × app.
 //!
 //! No virtual devices and no driver: each app keeps playing where it plays, and Windows' own per-app volume (the one its volume
-//! mixer shows) does the mixing. That needs no administrator rights and works on any output, the Arctis 7+ included.
+//! mixer shows) does the mixing. That needs no administrator rights and works on any playback output.
 //!
 //! Its own thread, COM in the multithreaded apartment. Every 50 ms it reads the levels and applies what changed; every second it
 //! looks again for sessions (an app that opened sound, a device plugged in).
@@ -108,7 +108,9 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
             }
 
             let target = config.session_level(&s.key, balance);
-            if s.last_set.is_none_or(|l| (l - target).abs() > 0.001) || (current - target).abs() > 0.01 {
+            if s.last_set.is_none_or(|l| (l - target).abs() > 0.001) || (current - target).abs() > 0.01
+                || (target == 0.0 && current > 0.0)
+            {
                 match unsafe { s.volume.SetMasterVolume(target, &OUR_CONTEXT) } {
                     Ok(()) => s.last_set = Some(target),
                     Err(e) => log::debug!("{}: {e}", s.key),

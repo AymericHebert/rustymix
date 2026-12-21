@@ -1,7 +1,7 @@
 //! What the mixer is: four categories, which app goes in which, their volumes and how the ChatMix wheel bends Game and Chat.
 //! Pure: no Windows here, so all of it is tested on any machine.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -89,6 +89,8 @@ pub struct Config {
     pub channels: [Channel; 4],
     /// Where each app goes. An app not named here goes to `unassigned`.
     pub assign: BTreeMap<AppKey, Category>,
+    /// Hidden apps stay assigned but silent while the mixer is running.
+    pub hidden_apps: BTreeSet<AppKey>,
     /// Each app's own volume inside its category, 0..=1 (missing: 1).
     pub app_volume: BTreeMap<AppKey, f32>,
     /// Where an app that has no place of its own goes (Sonar: Game, its default device).
@@ -123,12 +125,13 @@ impl Default for Config {
         Config {
             channels: Default::default(),
             assign,
+            hidden_apps: BTreeSet::new(),
             app_volume: BTreeMap::new(),
             unassigned: Category::Game,
             wheel_moves_media: false,
             wheel_moves_aux: false,
             manual_chatmix: 0.0,
-            use_wheel: true,
+            use_wheel: false,
             start_with_windows: false,
             start_hidden: true,
             theme: ThemeChoice::System,
@@ -231,6 +234,9 @@ impl Config {
 
     /// The volume to give an app's audio session.
     pub fn session_level(&self, app: &str, wheel: Balance) -> f32 {
+        if self.hidden_apps.contains(app) {
+            return 0.0;
+        }
         self.category_level(self.category_of(app), wheel) * self.app_volume(app)
     }
 
@@ -239,7 +245,7 @@ impl Config {
     /// the category is silent (muted, or the wheel all the way over): there is nothing to divide by. Gives whether it changed.
     pub fn adopt_outside_change(&mut self, app: &str, observed: f32, wheel: Balance) -> bool {
         let level = self.category_level(self.category_of(app), wheel);
-        if level < 0.02 {
+        if self.hidden_apps.contains(app) || level < 0.02 {
             return false;
         }
         let v = (observed / level).clamp(0.0, 1.0);
@@ -298,6 +304,21 @@ pub fn display_name(app: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hiding_survives_reload_and_preserves_the_original_mix() {
+        let mut c: Config = serde_json::from_str(r#"{"use_wheel":true}"#).unwrap();
+        assert!(c.use_wheel && c.hidden_apps.is_empty());
+        let key = "discord.exe";
+        c.app_volume.insert(key.into(), 0.6);
+        c.hidden_apps.insert(key.into());
+        let mut c: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(c.session_level(key, Balance::NEUTRAL), 0.0);
+        assert!(!c.adopt_outside_change(key, 0.9, Balance::NEUTRAL));
+        c.hidden_apps.remove(key);
+        assert_eq!(c.category_of(key), Category::Chat);
+        assert_eq!(c.session_level(key, Balance::NEUTRAL), 0.6);
+    }
 
     #[test]
     fn voice_apps_start_in_chat_and_unknown_ones_in_game() {

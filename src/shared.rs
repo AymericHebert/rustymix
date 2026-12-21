@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::model::{AppKey, Balance, Config};
+use crate::model::{AppKey, Balance, Category, Config, display_name};
 
 /// An app that has sound open right now, as the window shows it.
 #[derive(Clone, Debug)]
@@ -13,6 +13,58 @@ pub struct LiveApp {
     pub active: bool,
     /// Its loudest session's level just now, 0..=1, for the meter.
     pub peak: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AppFilter {
+    All,
+    Playing,
+    Visible,
+    Hidden,
+    Category(Category),
+}
+
+impl AppFilter {
+    pub const OPTIONS: [(Self, &'static str); 8] = [
+        (Self::All, "All"),
+        (Self::Playing, "Playing"),
+        (Self::Visible, "Visible"),
+        (Self::Hidden, "Hidden"),
+        (Self::Category(Category::Game), "Game"),
+        (Self::Category(Category::Chat), "Chat"),
+        (Self::Category(Category::Media), "Media"),
+        (Self::Category(Category::Aux), "Aux"),
+    ];
+
+    pub fn rows(self, cfg: &Config, apps: &[LiveApp], search: &str) -> Vec<(AppKey, bool)> {
+        // Keep hidden apps reachable even after their last session closes.
+        let mut known = std::collections::BTreeMap::new();
+        for key in cfg.assign.keys().chain(&cfg.hidden_apps) {
+            known.insert(key, false);
+        }
+        for app in apps {
+            known.insert(&app.key, app.active);
+        }
+        let query = search.trim().to_lowercase();
+        let mut rows = Vec::new();
+        for (key, active) in known {
+            let hidden = cfg.hidden_apps.contains(key);
+            let matches = match self {
+                Self::All => true,
+                Self::Playing => active,
+                Self::Visible => !hidden,
+                Self::Hidden => hidden,
+                Self::Category(c) => cfg.category_of(key) == c,
+            };
+            if matches && (query.is_empty() || key.to_lowercase().contains(&query)
+                || display_name(key).to_lowercase().contains(&query))
+            {
+                rows.push((key.clone(), active));
+            }
+        }
+        rows.sort_by_cached_key(|(key, active)| (!active, display_name(key).to_lowercase()));
+        rows
+    }
 }
 
 /// The headset as last read.
@@ -102,7 +154,19 @@ pub fn save_config(config: &Config) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Category;
+
+    #[test]
+    fn filters_combine_with_search_and_include_hidden_offline_apps() {
+        let mut cfg = Config::default();
+        cfg.hidden_apps.insert("offline.exe".into());
+        let apps = [LiveApp { key: "discord.exe".into(), active: true, peak: 0.0 }];
+        assert_eq!(AppFilter::Hidden.rows(&cfg, &apps, " OFF "), [("offline.exe".into(), false)]);
+        assert!(AppFilter::Visible.rows(&cfg, &apps, "offline").is_empty());
+        assert_eq!(AppFilter::Playing.rows(&cfg, &apps, ".EXE"), [("discord.exe".into(), true)]);
+        assert_eq!(AppFilter::Category(Category::Chat).rows(&cfg, &apps, "discord.exe").len(), 1);
+        assert!(AppFilter::Category(Category::Game).rows(&cfg, &apps, "discord.exe").is_empty());
+        assert_eq!(AppFilter::All.rows(&cfg, &apps, "System sounds").len(), 1);
+    }
 
     #[test]
     fn the_config_survives_a_round_trip() {
@@ -122,6 +186,8 @@ mod tests {
         let s = Shared::new(Config { manual_chatmix: 1.0, ..Config::default() });
         assert_eq!(s.lock().balance().game, 0.0);
         s.lock().headset = Some(Headset { name: "x".into(), game: 100, chat: 40, battery: None, charging: false });
+        assert_eq!(s.lock().balance().game, 0.0);
+        s.lock().config.use_wheel = true;
         assert_eq!(s.lock().balance(), Balance { game: 1.0, chat: 0.4 });
         s.lock().config.use_wheel = false;
         assert_eq!(s.lock().balance().game, 0.0);

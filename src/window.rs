@@ -18,7 +18,7 @@ use gpui_kit::*;
 use crate::glass::{Glass, Poll};
 use crate::look::{self, Look, Palette, Sources};
 use crate::model::{AppKey, Balance, Category, Config, ThemeChoice, display_name};
-use crate::shared::{Headset, LiveApp, Shared};
+use crate::shared::{AppFilter, Headset, LiveApp, Shared};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -116,6 +116,8 @@ pub struct MixerWindow {
     apps: HashMap<AppKey, Entity<SliderState>>,
     wheel: Entity<SliderState>,
     new_rule: Entity<InputState>,
+    search: Entity<InputState>,
+    filter: AppFilter,
     /// The volumes the sliders were last set to from `Shared`, to tell a change made elsewhere (the engine learning a
     /// volume set in Windows' mixer) from one the user is making.
     shown: HashMap<AppKey, f32>,
@@ -128,6 +130,7 @@ impl MixerWindow {
         let categories =
             Category::ALL.map(|c| cx.new(|_| SliderState::new().min(0.).max(100.).step(1.).default_value(config.channel(c).volume * 100.)));
         let wheel = cx.new(|_| SliderState::new().min(-100.).max(100.).step(1.).default_value(config.manual_chatmix * 100.));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search apps"));
         let new_rule = cx.new(|cx| InputState::new(window, cx).placeholder("game.exe"));
 
         let mut subscriptions = Vec::new();
@@ -168,6 +171,8 @@ impl MixerWindow {
             apps: HashMap::new(),
             wheel,
             new_rule,
+            search,
+            filter: AppFilter::All,
             shown: HashMap::new(),
             _subscriptions: subscriptions,
         };
@@ -219,6 +224,7 @@ impl MixerWindow {
     fn set_hyperglass(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.change(|c| c.hyperglass_enabled = enabled);
         if enabled {
+            self.refresh_look(window, cx);
             self.start_glass(window, cx);
         } else {
             self.glass.stop();
@@ -418,17 +424,12 @@ fn icon(path: &'static str, color: Hsla) -> Icon {
     Icon::new(IconName::Info).path(path).small().text_color(color)
 }
 
-/// The rustymix mark: a ring half Game, half Chat, around a dot.
-fn logo(p: &Palette) -> impl IntoElement {
-    let ring = |color: Hsla| div().size(px(18.)).rounded_full().border_2().border_color(color);
-    div()
-        .relative()
-        .size(px(18.))
-        .flex_none()
-        .child(ring(p.category(Category::Chat)))
-        // the left half, Game's, laid over the Chat ring
-        .child(div().absolute().left_0().top_0().w(px(9.)).h(px(18.)).overflow_hidden().child(ring(p.category(Category::Game))))
-        .child(div().absolute().left(px(6.)).top(px(6.)).size(px(6.)).rounded_full().bg(p.text))
+fn logo() -> impl IntoElement {
+    use std::sync::{Arc, LazyLock};
+    static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(ImageFormat::PNG, include_bytes!("../docs/icon.png").to_vec()))
+    });
+    img(Arc::clone(&LOGO)).size(px(20.)).flex_none()
 }
 
 impl Render for MixerWindow {
@@ -446,7 +447,7 @@ impl Render for MixerWindow {
             .size_full()
             .bg(p.window_bg)
             .text_color(p.text)
-            .child(TitleBar::new().bg(p.titlebar_bg).border_color(transparent_black()).child(self.title_bar(&p)))
+            .child(TitleBar::new().bg(p.titlebar_bg).border_color(transparent_black()).child(self.title_bar()))
             .child(
                 h_flex()
                     .flex_1()
@@ -478,7 +479,7 @@ impl Render for MixerWindow {
 }
 
 impl MixerWindow {
-    fn title_bar(&self, p: &Palette) -> impl IntoElement {
+    fn title_bar(&self) -> impl IntoElement {
         h_flex()
             .w_full()
             .h_full()
@@ -486,7 +487,7 @@ impl MixerWindow {
             .pr_2()
             .gap_2p5()
             .items_center()
-            .child(logo(p))
+            .child(logo())
             .child(div().text_sm().font_semibold().child("rustymix"))
             .child(div().flex_1())
     }
@@ -574,8 +575,7 @@ impl MixerWindow {
                 };
                 (h.name.clone(), line, h.battery, p.ok())
             }
-            (_, true) => ("No Arctis 7+".to_string(), "ChatMix is on screen".to_string(), None, p.text_tertiary),
-            (_, false) => ("Wheel off".to_string(), "ChatMix is on screen".to_string(), None, p.text_tertiary),
+            _ => ("Manual balance".to_string(), "ChatMix is on screen".to_string(), None, p.text_tertiary),
         };
         tile(p)
             .p_3()
@@ -590,7 +590,7 @@ impl MixerWindow {
     // ------------------------------------------------------------ the Mixer page
 
     fn mixer_page(&mut self, f: &Frame, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let playing = f.apps.iter().filter(|a| a.active).count();
+        let playing = f.apps.iter().filter(|a| a.active && !f.config.hidden_apps.contains(&a.key)).count();
         let cards: Vec<AnyElement> = Category::ALL.into_iter().map(|c| self.category_card(c, f, p, cx).into_any_element()).collect();
         v_flex()
             .gap(px(18.))
@@ -690,7 +690,7 @@ impl MixerWindow {
         } else {
             String::new()
         };
-        let apps: Vec<LiveApp> = f.apps.iter().filter(|a| f.config.category_of(&a.key) == c).cloned().collect();
+        let apps: Vec<LiveApp> = f.apps.iter().filter(|a| !f.config.hidden_apps.contains(&a.key) && f.config.category_of(&a.key) == c).cloned().collect();
         let rows: Vec<AnyElement> = apps.iter().map(|a| self.app_row(a, c, f, p, cx).into_any_element()).collect();
         let empty = rows.is_empty();
         v_flex()
@@ -801,21 +801,14 @@ impl MixerWindow {
 
     fn apps_page(&mut self, f: &Frame, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let pp = *p;
-        // every app known: the ones playing now and the ones with a place of their own
-        let mut keys: Vec<AppKey> = f.apps.iter().map(|a| a.key.clone()).collect();
-        for k in f.config.assign.keys() {
-            if !keys.contains(k) {
-                keys.push(k.clone());
-            }
-        }
-        // the ones playing first, then the rest by name
-        keys.sort_by_cached_key(|k| (!f.apps.iter().any(|a| &a.key == k && a.active), display_name(k).to_lowercase()));
+        let rows = self.filter.rows(&f.config, &f.apps, &self.search.read(cx).value());
+        let filter = self.filter;
         let unassigned = f.config.unassigned;
         v_flex()
             .gap_4()
             .child(div().text_xl().font_semibold().child("Apps"))
             .child(div().text_sm().text_color(p.text_secondary).child(
-                "Where each app goes, also when it is not playing. Add a game here before you start it.",
+                "Hidden apps are muted and removed from the Mixer. Show them again to restore their volume.",
             ))
             .child(
                 tile(p)
@@ -846,10 +839,26 @@ impl MixerWindow {
                             })),
                     ),
             )
-            .children(keys.into_iter().map(|k| {
+            .child(
+                h_flex().gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.search).small().cleanable(true)))
+                    .children(AppFilter::OPTIONS.into_iter().map(|(choice, label)| {
+                        div().id(label).px_2().py_1().rounded(px(6.)).text_xs().cursor_pointer()
+                            .when(filter == choice, |el| el.bg(pp.accent).text_color(pp.accent_text))
+                            .when(filter != choice, |el| el.text_color(pp.text_secondary).hover(|s| s.bg(pp.hover)))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.filter = choice;
+                                cx.notify();
+                            }))
+                    })),
+            )
+            .when(rows.is_empty(), |el| el.child(div().text_sm().text_color(pp.text_secondary).child("No apps match this search and filter.")))
+            .children(rows.into_iter().map(|(k, playing)| {
                 let c = f.config.category_of(&k);
                 let has_rule = f.config.assign.contains_key(&k);
-                let playing = f.apps.iter().any(|a| a.key == k && a.active);
+                let hidden = f.config.hidden_apps.contains(&k);
+                let hide_key = k.clone();
                 let key = k.clone();
                 let forget_key = k.clone();
                 tile(&pp)
@@ -863,11 +872,22 @@ impl MixerWindow {
                             .flex_1()
                             .min_w_0()
                             .child(div().text_sm().truncate().child(display_name(&k)))
-                            .child(div().text_xs().text_color(pp.text_secondary).truncate().child(if playing { format!("{k} · playing") } else { k.clone() })),
+                            .child(div().text_xs().text_color(pp.text_secondary).truncate().child(if hidden { format!("{k} · muted") } else if playing { format!("{k} · playing") } else { k.clone() })),
                     )
                     .child(self.category_chips(SharedString::from(format!("rule-{k}")), c, &pp, cx, move |cfg, c| {
                         cfg.assign.insert(key.clone(), c);
                     }))
+                    .child(Switch::new(SharedString::from(format!("hidden-{k}"))).small().checked(hidden).label("Hidden")
+                        .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                            this.change(|cfg| {
+                                if *on {
+                                    cfg.hidden_apps.insert(hide_key.clone());
+                                } else {
+                                    cfg.hidden_apps.remove(&hide_key);
+                                }
+                            });
+                            cx.notify();
+                        })))
                     .child(
                         div()
                             .id(SharedString::from(format!("forget-{k}")))
@@ -931,8 +951,8 @@ impl MixerWindow {
         let (game, chat) = (p.category(Category::Game), p.category(Category::Chat));
         let status = match (&f.headset, f.config.use_wheel) {
             (Some(h), true) => format!("{} connected. Turn the ChatMix wheel to balance Game and Chat.", h.name),
-            (None, true) => "No Arctis 7+ found. Plug in its wireless dongle; until then the ChatMix strip on the Mixer page can be dragged.".into(),
-            (_, false) => "The wheel is not used: the ChatMix strip on the Mixer page can be dragged.".into(),
+            (None, true) => "No compatible SteelSeries wheel detected. Use the ChatMix slider on the Mixer page with any headset.".into(),
+            (_, false) => "Use the ChatMix slider on the Mixer page with any headset or speakers.".into(),
         };
         v_flex()
             .gap_4()
@@ -943,12 +963,12 @@ impl MixerWindow {
                     .gap_3()
                     .child(tile(p).flex_1().p_4().flex().flex_col().gap_1().child(div().text_xs().font_semibold().text_color(game).child("GAME")).child(div().text_3xl().font_semibold().child(format!("{:.0}%", f.balance.game * 100.))))
                     .child(tile(p).flex_1().p_4().flex().flex_col().gap_1().child(div().text_xs().font_semibold().text_color(chat).child("CHAT")).child(div().text_3xl().font_semibold().child(format!("{:.0}%", f.balance.chat * 100.))))
-                    .child(
+                    .when(f.config.use_wheel && f.headset.is_some(), |el| el.child(
                         tile(p).flex_1().p_4().flex().flex_col().gap_2().child(div().text_xs().font_semibold().text_color(p.text_secondary).child("BATTERY")).child(div().text_3xl().font_semibold().child(match f.headset.as_ref().and_then(|h| h.battery) {
                             Some(b) => format!("{b}%"),
                             None => "–".into(),
                         })),
-                    ),
+                    )),
             )
             .child(
                 tile(p)
@@ -956,7 +976,7 @@ impl MixerWindow {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(Switch::new("use-wheel").checked(f.config.use_wheel).label("Use the Arctis 7+ ChatMix wheel").on_click(cx.listener(|this, on: &bool, _, cx| {
+                    .child(Switch::new("use-wheel").checked(f.config.use_wheel).label("Use the SteelSeries ChatMix wheel").on_click(cx.listener(|this, on: &bool, _, cx| {
                         let on = *on;
                         this.change(|c| c.use_wheel = on);
                         cx.notify();
@@ -979,6 +999,12 @@ impl MixerWindow {
     fn settings_page(&self, f: &Frame, p: &Palette, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let start = f.config.start_with_windows;
         let hyperglass = f.config.hyperglass_enabled;
+        let glass_note = if hyperglass && (!Glass::AVAILABLE || self.glass.failure().is_some()
+            || std::env::var_os("RUSTYFILES_NO_BACKDROP").is_some()) {
+            "HyperGlass is unavailable. Using the standard background. Toggle off and on to retry."
+        } else {
+            "Use the built-in frosted-glass backdrop. No separate installation is needed."
+        };
         let close_to_tray = f.config.close_to_tray;
         v_flex()
             .gap_4()
@@ -998,7 +1024,7 @@ impl MixerWindow {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(v_flex().flex_1().child(div().text_sm().child("HyperGlass")).child(div().text_xs().text_color(p.text_secondary).child("Use the live frosted-glass backdrop. Turn off to use the normal window background.")))
+                    .child(v_flex().flex_1().child(div().text_sm().child("HyperGlass")).child(div().text_xs().text_color(p.text_secondary).child(glass_note)))
                     .child(Switch::new("hyperglass").checked(hyperglass).on_click(cx.listener(|this, on: &bool, window, cx| {
                         this.set_hyperglass(*on, window, cx);
                     }))),

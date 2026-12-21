@@ -4356,6 +4356,7 @@ name = "rustymix"
 version = "0.2.0"
 dependencies = [
  "dirs 6.0.0",
+ "embed-resource",
  "env_logger",
  "futures",
  "gpui-kit",
