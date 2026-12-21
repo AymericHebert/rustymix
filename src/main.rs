@@ -158,6 +158,7 @@ fn open_mixer(cx: &mut App) {
     if let Some(handle) = cx.global::<Rustymix>().window
         && handle
             .update(cx, |_, window, cx| {
+                platform::set_window_visible(window::hwnd_of(window), true);
                 window.activate_window();
                 cx.activate(true);
             })
@@ -181,7 +182,7 @@ fn open_mixer(cx: &mut App) {
             let keep_in_tray = cx.has_global::<TrayPresent>() && close_shared.lock().config.close_to_tray;
             if keep_in_tray {
                 // Intercept the close before GPUI destroys the only window; the tray icon can reopen it.
-                window.minimize_window();
+                platform::set_window_visible(window::hwnd_of(window), false);
                 false
             } else {
                 true
