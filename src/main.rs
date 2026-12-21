@@ -96,7 +96,8 @@ fn main() {
         // Windows) there is nowhere to come back from, so it quits.
         cx.on_window_closed(|cx, _| {
             cx.global_mut::<Rustymix>().window = None;
-            if !cfg!(windows) || !cx.has_global::<TrayPresent>() {
+            let close_to_tray = cx.global::<Rustymix>().shared.lock().config.close_to_tray;
+            if !cfg!(windows) || !cx.has_global::<TrayPresent>() || !close_to_tray {
                 shutdown(cx);
             }
         })
