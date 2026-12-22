@@ -3,7 +3,9 @@
 //! Nothing here waits: the engine and the headset reader run on their own threads and meet the window in `Shared`, which
 //! is held only to copy in or out.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -71,26 +73,124 @@ struct DraggedApp {
     key: AppKey,
 }
 
-/// What follows the pointer while an app is dragged: its name on a pill.
-struct DragPill {
+// Read the laid-out row and drop slot, including scroll offsets, without a hitbox.
+type MeasuredBounds = Rc<Cell<Bounds<Pixels>>>;
+
+fn measure(bounds: MeasuredBounds) -> impl IntoElement {
+    canvas(move |rect, _, _| bounds.set(rect), |_, _, _, _| {})
+        .absolute().top_0().left_0().size_full()
+}
+
+struct CardDrag {
+    key: AppKey,
+    size: Size<Pixels>,
+    grab: Point<Pixels>,
+    target: Option<Category>,
+    slot: MeasuredBounds,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RowPlacement {
+    App,
+    Origin,
+    Destination,
+}
+
+// Keep the live session order so a drop replaces the slot without reordering the column.
+fn placement(config: &Config, key: &str, column: Category, drag: Option<&CardDrag>) -> Option<RowPlacement> {
+    if config.hidden_apps.contains(key) {
+        return None;
+    }
+    let home = config.category_of(key) == column;
+    match drag.filter(|d| d.key == key) {
+        Some(d) if d.target == Some(column) => Some(RowPlacement::Destination),
+        Some(_) => home.then_some(RowPlacement::Origin),
+        None => home.then_some(RowPlacement::App),
+    }
+}
+
+const SETTLE: Duration = Duration::from_millis(220);
+
+struct Landing {
+    key: AppKey,
+    delta: Point<Pixels>,
+    started: std::time::Instant,
+}
+
+#[derive(Clone)]
+struct AppCard {
     name: SharedString,
+    category: Category,
+    active: bool,
+    volume: f32,
+    peak: f32,
     palette: Palette,
 }
 
-impl Render for DragPill {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette;
-        div()
-            .px_3()
-            .py_1p5()
-            .rounded(px(8.))
-            .bg(Hsla { a: 1.0, ..p.card_bg })
+impl AppCard {
+    fn row(&self, slider: impl IntoElement) -> Div {
+        let (p, c, vol, name) = (self.palette, self.category, self.volume, &self.name);
+        let color = p.category(c);
+        v_flex()
+            .gap(px(7.))
+            .px(px(10.))
+            .py(px(9.))
+            .rounded(px(6.))
+            .bg(p.tile_bg)
             .border_1()
-            .border_color(p.accent)
+            .border_color(p.border)
+            .child(
+                h_flex()
+                    .gap(px(9.))
+                    .items_center()
+                    .child(
+                        div()
+                            .size(px(22.))
+                            .flex_none()
+                            .rounded(px(6.))
+                            .bg(p.category_soft(c))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .font_bold()
+                            .text_color(color)
+                            .child(name.chars().next().map(String::from).unwrap_or_default()),
+                    )
+                    .child(div().flex_1().min_w_0().text_sm().truncate().text_color(if self.active { p.text } else { p.text_secondary }).child(name.clone()))
+                    .child(div().text_xs().text_color(p.text_secondary).child(format!("{:.0}%", vol * 100.))),
+            )
+            .child(slider)
+            .child(bar(p.track(), color, self.peak, px(3.)))
+    }
+}
+
+struct DragPreview {
+    card: AppCard,
+    size: Size<Pixels>,
+}
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = self.card.palette;
+        let color = p.category(self.card.category);
+        let volume = self.card.volume.clamp(0., 1.);
+        // Passive controls keep the preview out of slider focus and pointer handling.
+        let slider = div().relative().flex().items_center().h_6().w_full()
+            .child(bar(p.track(), color, volume, px(6.)))
+            .child(div().absolute().left(relative(volume)).ml(-px(7.)).size(px(14.))
+                .rounded_full().border_1().border_color(color).bg(white()));
+        let size = self.size;
+        self.card.row(slider)
+            .relative()
+            .bg(Hsla { a: 1., ..p.tile_bg })
+            .border_color(color)
             .text_color(p.text)
-            .text_sm()
             .shadow_lg()
-            .child(self.name.clone())
+            .with_animation("lift", Animation::new(Duration::from_millis(110)), move |row, t| {
+                let grow = size.width * (0.022 * t);
+                row.left(-grow).top(-px(3.) * t).w(size.width + grow * 2.).h(size.height + px(4.) * t)
+            })
     }
 }
 
@@ -106,6 +206,9 @@ struct Frame {
 pub struct MixerWindow {
     shared: Shared,
     page: Page,
+    drag: Option<CardDrag>,
+    landing: Option<Landing>,
+    columns: [MeasuredBounds; 4],
     sources: Sources,
     look: Look,
     glass: Glass,
@@ -161,6 +264,9 @@ impl MixerWindow {
         let mut this = MixerWindow {
             shared,
             page: Page::Mixer,
+            drag: None,
+            landing: None,
+            columns: Default::default(),
             sources,
             look,
             glass: Glass::default(),
@@ -432,6 +538,15 @@ fn logo() -> impl IntoElement {
 
 impl Render for MixerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            self.drag = None;
+        } else if let Some(drag) = &mut self.drag {
+            drag.target = Category::ALL.into_iter()
+                .find(|c| self.columns[c.index()].get().contains(&window.mouse_position()));
+        }
+        if self.landing.as_ref().is_some_and(|l| l.started.elapsed() >= SETTLE) {
+            self.landing = None;
+        }
         let f = self.frame();
         let p = self.look.palette;
         // rustyfiles' frame: the page sits on its own wash, inset from the window's edge by the side bar's gap
@@ -443,6 +558,13 @@ impl Render for MixerWindow {
         };
         v_flex()
             .size_full()
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.drag.take().is_some() {
+                    cx.stop_active_drag(window);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .bg(p.window_bg)
             .text_color(p.text)
             .child(TitleBar::new().bg(p.titlebar_bg).border_color(transparent_black()).child(self.title_bar()))
@@ -688,11 +810,26 @@ impl MixerWindow {
         } else {
             String::new()
         };
-        let apps: Vec<LiveApp> = f.apps.iter().filter(|a| !f.config.hidden_apps.contains(&a.key) && f.config.category_of(&a.key) == c).cloned().collect();
-        let rows: Vec<AnyElement> = apps.iter().map(|a| self.app_row(a, c, f, p, cx).into_any_element()).collect();
+        let mut rows = Vec::new();
+        for app in &f.apps {
+            let drag = self.drag.as_ref();
+            match (placement(&f.config, &app.key, c, drag), drag) {
+                (Some(RowPlacement::App), _) => rows.push(self.app_row(app, c, f, p, cx)),
+                (Some(slot), Some(drag)) => {
+                    let target = slot == RowPlacement::Destination;
+                    rows.push(div().relative().h(drag.size.height).flex_none().rounded(px(6.))
+                        .border_1().border_dashed().border_color(if target { color } else { p.border })
+                        .when(target, |el| el.bg(p.category_soft(c)).child(measure(drag.slot.clone())))
+                        .into_any_element());
+                }
+                _ => {}
+            }
+        }
         let empty = rows.is_empty();
         v_flex()
             .id(("card", c as usize))
+            .relative()
+            .child(measure(self.columns[c.index()].clone()))
             .flex_1()
             .min_w_0()
             .gap_3()
@@ -703,10 +840,20 @@ impl MixerWindow {
             .border_color(p.border)
             .shadow(rim(p))
             .drag_over::<DraggedApp>(move |s, _, _, _| s.border_color(color).bg(pp.tile_hover))
-            .on_drop(cx.listener(move |this, d: &DraggedApp, _, cx| {
-                let key = d.key.clone();
+            .on_drop(cx.listener(move |this, d: &DraggedApp, window, cx| {
+                if let Some(drag) = this.drag.take()
+                    && drag.target == Some(c) && !cx.reduce_motion()
+                {
+                    this.landing = Some(Landing {
+                        key: d.key.clone(),
+                        delta: window.mouse_position() - drag.grab - drag.slot.get().origin,
+                        started: std::time::Instant::now(),
+                    });
+                }
                 this.change(|cfg| {
-                    cfg.assign.insert(key, c);
+                    if cfg.category_of(&d.key) != c {
+                        cfg.assign.insert(d.key.clone(), c);
+                    }
                 });
                 cx.notify();
             }))
@@ -751,48 +898,45 @@ impl MixerWindow {
             .children(rows)
     }
 
-    fn app_row(&mut self, a: &LiveApp, c: Category, f: &Frame, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let color = p.category(c);
-        let vol = f.config.app_volume(&a.key);
-        let level = f.config.category_level(c, f.balance) * vol;
-        let name: SharedString = display_name(&a.key).into();
-        let slider = self.app_slider(&a.key, vol * 100., cx);
-        let pp = *p;
-        let drag_name = name.clone();
-        v_flex()
+    fn app_row(&mut self, a: &LiveApp, c: Category, f: &Frame, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let volume = f.config.app_volume(&a.key);
+        let card = AppCard {
+            name: display_name(&a.key).into(),
+            category: c,
+            active: a.active,
+            volume,
+            peak: (a.peak * f.config.category_level(c, f.balance) * volume).clamp(0., 1.),
+            palette: *p,
+        };
+        let slider = self.app_slider(&a.key, volume * 100., cx);
+        let bounds = MeasuredBounds::default();
+        let mixer = cx.weak_entity();
+        let row = card.row(Slider::new(&slider).bg(p.category(c)).text_color(white())
+                .accessibility_label(format!("{} volume", card.name)))
             .id(SharedString::from(format!("app-{}", a.key)))
-            .gap(px(7.))
-            .px(px(10.))
-            .py(px(9.))
-            .rounded(px(6.))
-            .bg(p.tile_bg)
-            .border_1()
-            .border_color(p.border)
+            .relative()
+            .child(measure(bounds.clone()))
             .cursor_grab()
-            .on_drag(DraggedApp { key: a.key.clone() }, move |_, _, _, cx| cx.new(|_| DragPill { name: drag_name.clone(), palette: pp }))
-            .child(
-                h_flex()
-                    .gap(px(9.))
-                    .items_center()
-                    .child(
-                        div()
-                            .size(px(22.))
-                            .flex_none()
-                            .rounded(px(6.))
-                            .bg(p.category_soft(c))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_xs()
-                            .font_bold()
-                            .text_color(color)
-                            .child(name.chars().next().map(String::from).unwrap_or_default()),
-                    )
-                    .child(div().flex_1().min_w_0().text_sm().truncate().text_color(if a.active { p.text } else { p.text_secondary }).child(name.clone()))
-                    .child(div().text_xs().text_color(p.text_secondary).child(format!("{:.0}%", vol * 100.))),
-            )
-            .child(Slider::new(&slider).bg(color).text_color(white()).accessibility_label(format!("{name} volume")))
-            .child(bar(p.track(), color, (a.peak * level).clamp(0., 1.), px(3.)))
+            .on_drag(DraggedApp { key: a.key.clone() }, move |app, grab, _, cx| {
+                let size = bounds.get().size;
+                let _ = mixer.update(cx, |this, cx| {
+                    this.landing = None;
+                    this.drag = Some(CardDrag {
+                        key: app.key.clone(), size, grab, target: None, slot: Default::default(),
+                    });
+                    cx.notify();
+                });
+                cx.new(|_| DragPreview { card: card.clone(), size })
+            });
+        if let Some(landing) = self.landing.as_ref().filter(|l| l.key == a.key) {
+            let delta = landing.delta;
+            return deferred(row.with_animation("settle", Animation::new(SETTLE), move |row, t| {
+                let remaining = (1. - t).powi(3);
+                row.left(delta.x * remaining).top(delta.y * remaining)
+                    .when(t < 0.8, |el| el.shadow_lg())
+            })).into_any_element();
+        }
+        row.into_any_element()
     }
 
     // ------------------------------------------------------------ Apps
@@ -1101,4 +1245,38 @@ fn bar(track: Hsla, fill: Hsla, value: f32, height: Pixels) -> impl IntoElement 
         .bg(track)
         .overflow_hidden()
         .child(div().h_full().w(relative(value.clamp(0., 1.))).rounded_full().bg(fill))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CardDrag, Category, Config, RowPlacement, placement};
+    use Category::{Game, Media};
+    use RowPlacement::{App as Card, Destination, Origin};
+
+    #[test]
+    fn drag_slots_match_the_committed_order_and_cancel_restores_the_card() {
+        let mut config = Config::default();
+        let key = "firefox.exe";
+        config.assign.insert(key.into(), Media);
+        let drag = CardDrag {
+            key: key.into(),
+            size: Default::default(),
+            grab: Default::default(),
+            target: Some(Game),
+            slot: Default::default(),
+        };
+        let rows = |cfg: &Config, column, drag: Option<&CardDrag>| {
+            ["cs2.exe", key, "steam.exe"].into_iter()
+                .filter_map(|k| placement(cfg, k, column, drag)).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&config, Media, Some(&drag)), [Origin]);
+        assert_eq!(rows(&config, Game, Some(&drag)), [Card, Destination, Card]);
+        assert_eq!(rows(&config, Media, None), [Card]);
+        assert_eq!(rows(&config, Game, None), [Card, Card]);
+        config.assign.insert(key.into(), Game);
+        assert_eq!(rows(&config, Game, None), [Card, Card, Card]);
+        assert_eq!(rows(&config, Game, Some(&drag)), [Card, Destination, Card]);
+        config.hidden_apps.insert(key.into());
+        assert_eq!(rows(&config, Game, Some(&drag)), [Card, Card]);
+    }
 }
