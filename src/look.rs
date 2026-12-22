@@ -471,6 +471,18 @@ mod tests {
     }
 
     #[test]
+    fn floating_cards_are_opaque_and_follow_the_theme() {
+        for dark in [true, false] {
+            let base = resolve(&Sources::default(), dark);
+            for look in [base, opaque(base), over_glass(base, 50)] {
+                let card = look.palette.card_bg;
+                assert_eq!(card.a, 1.0);
+                assert_eq!(card.l < 0.5, dark);
+            }
+        }
+    }
+
+    #[test]
     fn category_colours_differ_by_theme() {
         let (d, l) = (Palette::dark(None), Palette::light(None));
         for c in Category::ALL {

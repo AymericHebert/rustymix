@@ -11,7 +11,7 @@ use std::time::Duration;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, TITLE_BAR_HEIGHT, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -136,7 +136,7 @@ impl AppCard {
             .px(px(10.))
             .py(px(9.))
             .rounded(px(6.))
-            .bg(p.tile_bg)
+            .bg(p.card_bg)
             .border_1()
             .border_color(p.border)
             .child(
@@ -168,10 +168,16 @@ impl AppCard {
 struct DragPreview {
     card: AppCard,
     size: Size<Pixels>,
+    grab_y: Pixels,
+}
+
+// GPUI paints the preview above the normal page clip, including over window controls.
+fn drag_top(pointer_y: Pixels, grab_y: Pixels) -> Pixels {
+    (pointer_y - grab_y).max(TITLE_BAR_HEIGHT + px(8.))
 }
 
 impl Render for DragPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = self.card.palette;
         let color = p.category(self.card.category);
         let volume = self.card.volume.clamp(0., 1.);
@@ -181,16 +187,21 @@ impl Render for DragPreview {
             .child(div().absolute().left(relative(volume)).ml(-px(7.)).size(px(14.))
                 .rounded_full().border_1().border_color(color).bg(white()));
         let size = self.size;
-        self.card.row(slider)
+        let pointer_y = window.mouse_position().y;
+        let grab_y = self.grab_y;
+        let preview = self.card.row(slider)
             .relative()
-            .bg(Hsla { a: 1., ..p.tile_bg })
             .border_color(color)
             .text_color(p.text)
-            .shadow_lg()
-            .with_animation("lift", Animation::new(Duration::from_millis(110)), move |row, t| {
+            .shadow_lg();
+        // The root follows the pointer. Position the child within it to respect the title bar.
+        div().w(size.width).h(size.height).child(
+            preview.absolute().with_animation("lift", Animation::new(Duration::from_millis(110)), move |row, t| {
                 let grow = size.width * (0.022 * t);
-                row.left(-grow).top(-px(3.) * t).w(size.width + grow * 2.).h(size.height + px(4.) * t)
-            })
+                let top = drag_top(pointer_y, grab_y + px(3.) * t) - (pointer_y - grab_y);
+                row.left(-grow).top(top).w(size.width + grow * 2.).h(size.height + px(4.) * t)
+            }),
+        )
     }
 }
 
@@ -567,20 +578,21 @@ impl Render for MixerWindow {
             }))
             .bg(p.window_bg)
             .text_color(p.text)
-            .child(TitleBar::new().bg(p.titlebar_bg).border_color(transparent_black()).child(self.title_bar()))
+            .child(TitleBar::new().bg(p.titlebar_bg).border_color(p.divider).child(self.title_bar()))
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
+                    .items_stretch()
+                    .overflow_hidden()
                     .child(self.side_bar(&f, &p, cx))
                     .child(
                         v_flex()
                             .id("page")
                             .flex_1()
                             .min_w_0()
-                            .h_full()
                             .mr_2()
-                            .mb_2()
+                            .my_2()
                             .rounded(px(8.))
                             .bg(p.content_bg)
                             .border_1()
@@ -844,9 +856,11 @@ impl MixerWindow {
                 if let Some(drag) = this.drag.take()
                     && drag.target == Some(c) && !cx.reduce_motion()
                 {
+                    let pointer = window.mouse_position();
+                    let origin = point(pointer.x - drag.grab.x, drag_top(pointer.y, drag.grab.y));
                     this.landing = Some(Landing {
                         key: d.key.clone(),
-                        delta: window.mouse_position() - drag.grab - drag.slot.get().origin,
+                        delta: origin - drag.slot.get().origin,
                         started: std::time::Instant::now(),
                     });
                 }
@@ -926,7 +940,7 @@ impl MixerWindow {
                     });
                     cx.notify();
                 });
-                cx.new(|_| DragPreview { card: card.clone(), size })
+                cx.new(|_| DragPreview { card: card.clone(), size, grab_y: grab.y })
             });
         if let Some(landing) = self.landing.as_ref().filter(|l| l.key == a.key) {
             let delta = landing.delta;
@@ -1249,7 +1263,13 @@ fn bar(track: Hsla, fill: Hsla, value: f32, height: Pixels) -> impl IntoElement 
 
 #[cfg(test)]
 mod tests {
-    use super::{CardDrag, Category, Config, RowPlacement, placement};
+    use super::{CardDrag, Category, Config, RowPlacement, TITLE_BAR_HEIGHT, drag_top, placement, px};
+
+    #[test]
+    fn dragged_card_stays_below_the_title_bar() {
+        assert_eq!(drag_top(px(200.), px(50.)), px(150.));
+        assert_eq!(drag_top(px(12.), px(80.)), TITLE_BAR_HEIGHT + px(8.));
+    }
     use Category::{Game, Media};
     use RowPlacement::{App as Card, Destination, Origin};
 
