@@ -1,0 +1,27 @@
+name: Virtual microphone
+on:
+  pull_request:
+    paths:
+      - 'driver/**'
+      - '.github/workflows/microphone.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  transport:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined driver/tests/pipe.cpp -o pipe-test && ./pipe-test
+  driver:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - uses: NuGet/setup-nuget@v2
+      - run: ./driver/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RustyMixMic-unsigned-x64
+          path: driver/out/
+          if-no-files-found: error
