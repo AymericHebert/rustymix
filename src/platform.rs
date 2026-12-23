@@ -41,7 +41,7 @@ mod imp {
     pub fn set_window_visible(hwnd: isize, visible: bool) {
         if hwnd == 0 { return; }
         unsafe {
-            ShowWindow(HWND(hwnd as *mut _), if visible { SW_SHOW } else { SW_HIDE });
+            let _ = ShowWindow(HWND(hwnd as *mut _), if visible { SW_SHOW } else { SW_HIDE });
         }
     }
 

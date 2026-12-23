@@ -79,8 +79,20 @@ pub struct Headset {
     pub charging: bool,
 }
 
+pub enum MicChange {
+    Level(f32),
+    Mute(bool),
+}
+
 #[derive(Default)]
 pub struct State {
+    pub mic_request: Option<(String, MicChange)>,
+    pub hardware: Option<(String, f32, bool, f32)>,
+    pub devices: Vec<crate::studio::Device>,
+    pub status: [String; 5],
+    pub mic_peak: f32,
+    pub monitor_until: Option<std::time::Instant>,
+    pub catalog: crate::profiles::Catalog,
     pub config: Config,
     /// The config changed and is not on disk yet.
     pub dirty: bool,

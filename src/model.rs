@@ -85,6 +85,7 @@ impl Default for Channel {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub studio: crate::studio::Studio,
     /// Game, Chat, Media, Aux in that order.
     pub channels: [Channel; 4],
     /// Where each app goes. An app not named here goes to `unassigned`.
@@ -123,6 +124,7 @@ impl Default for Config {
         }
         assign.insert(SYSTEM_SOUNDS.to_string(), Category::Aux);
         Config {
+            studio: Default::default(),
             channels: Default::default(),
             assign,
             hidden_apps: BTreeSet::new(),
@@ -219,7 +221,7 @@ impl Config {
     /// A category's level after its slider, its mute and the wheel.
     pub fn category_level(&self, c: Category, wheel: Balance) -> f32 {
         let ch = self.channel(c);
-        if ch.muted {
+        if ch.muted || self.studio.muted {
             return 0.0;
         }
         let bend = if c == Category::Chat {
@@ -229,7 +231,7 @@ impl Config {
         } else {
             1.0
         };
-        (ch.volume.clamp(0.0, 1.0) * bend).clamp(0.0, 1.0)
+        (self.studio.master.clamp(0., 1.) * ch.volume.clamp(0.0, 1.0) * bend).clamp(0.0, 1.0)
     }
 
     /// The volume to give an app's audio session.
@@ -265,6 +267,7 @@ pub struct Balance {
 }
 
 impl Balance {
+    #[cfg(test)]
     pub const NEUTRAL: Balance = Balance { game: 1.0, chat: 1.0 };
 
     /// What the Arctis 7+ reports: Game and Chat each 0..=100 (both 100 in the middle, the side the wheel is turned away from going
@@ -411,5 +414,25 @@ mod tests {
         assert_eq!(c.category_of("discord.exe"), Category::Chat);
         assert!(c.hyperglass_enabled);
         assert!(c.close_to_tray);
+    }
+}
+
+#[cfg(test)]
+mod studio_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_mix_defaults_to_unprocessed_audio() {
+        let mut cfg: Config = serde_json::from_str(r#"{"manual_chatmix":0.25,"channels":[{"volume":0.8},{},{},{}]}"#).unwrap();
+        let wheel = Balance::from_position(cfg.manual_chatmix);
+        assert!(cfg.studio.strips.iter().all(|s| s.output.is_empty() && s.source.is_empty()));
+        assert!((cfg.session_level("game.exe", wheel) - 0.6).abs() < 1e-5);
+        cfg.studio.master = 0.5;
+        assert!((cfg.session_level("game.exe", wheel) - 0.3).abs() < 1e-5);
+        assert!(cfg.adopt_outside_change("game.exe", 0.15, wheel));
+        assert!((cfg.app_volume("game.exe") - 0.5).abs() < 1e-5);
+        cfg.studio.muted = true;
+        assert_eq!(cfg.session_level("game.exe", wheel), 0.);
+        assert!(!cfg.adopt_outside_change("game.exe", 0.9, wheel));
     }
 }

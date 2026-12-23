@@ -1,13 +1,18 @@
 //! The engine: finds every app's audio session on every playback device and sets its volume to category × wheel × app.
 //!
-//! No virtual devices and no driver: each app keeps playing where it plays, and Windows' own per-app volume (the one its volume
-//! mixer shows) does the mixing. That needs no administrator rights and works on any playback output.
-//!
-//! Its own thread, COM in the multithreaded apartment. Every 50 ms it reads the levels and applies what changed; every second it
-//! looks again for sessions (an app that opened sound, a device plugged in).
-
+//! Direct routing uses Windows app defaults. Optional dedicated buses carry processed PCM.
+mod bridge;
+mod policy;
+use crate::studio::{DEFAULT, Device, MIC};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Media::Audio::{eCapture, eConsole};
+use windows::Win32::System::Com::{
+    STGM_READ,
+    StructuredStorage::{PropVariantClear, PropVariantToStringAlloc},
+};
+use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 
 use windows::Win32::Foundation::{CloseHandle, S_OK};
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
@@ -15,8 +20,10 @@ use windows::Win32::Media::Audio::{
     AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE_ACTIVE, IAudioSessionControl, IAudioSessionControl2,
     IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eRender,
 };
-use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows::core::{GUID, Interface, PWSTR};
 
 use crate::model::{AppKey, SYSTEM_SOUNDS};
@@ -30,6 +37,8 @@ const RESCAN: Duration = Duration::from_secs(1);
 
 struct Session {
     key: AppKey,
+    pid: u32,
+    route_error: bool,
     control: IAudioSessionControl,
     volume: ISimpleAudioVolume,
     meter: Option<IAudioMeterInformation>,
@@ -53,43 +62,126 @@ pub fn spawn(shared: Shared) {
 }
 
 fn run(shared: &Shared) -> windows::core::Result<()> {
-    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+    unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
     let devices: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
     let mut sessions: HashMap<String, Session> = HashMap::new();
     let mut names: HashMap<u32, Option<AppKey>> = HashMap::new();
+    let original = shared.lock().config.studio.previous_outputs.clone();
+    let mut router = policy::Router::open(original).ok();
+    let mut endpoints = Vec::new();
+    let mut bridges: [Option<bridge::Bridge>; 5] = Default::default();
     let mut last_scan: Option<Instant> = None;
 
     loop {
         let started = Instant::now();
-        if last_scan.is_none_or(|t| t.elapsed() >= RESCAN) {
+        let rescan = last_scan.is_none_or(|t| t.elapsed() >= RESCAN);
+        if rescan {
+            names.clear();
+            endpoints = enumerate(&devices).unwrap_or_default();
+            shared.lock().devices = endpoints.clone();
             if let Err(e) = scan(&devices, &mut sessions, &mut names) {
                 log::warn!("looking for sessions: {e}");
             }
             last_scan = Some(Instant::now());
-            // (a process id can be used again by another program: forget names now and then)
-            if names.len() > 512 {
-                names.clear();
-            }
         }
 
-        let (stop, mut config, balance) = {
+        let (stop, mut config, balance, monitor) = {
             let s = shared.lock();
-            (s.restore_and_stop, s.config.clone(), s.balance())
+            (s.restore_and_stop, s.config.clone(), s.balance(), s.monitor_until.is_some_and(|t| t > started))
         };
 
         if stop {
             for s in sessions.values() {
+                if s.pid != 0
+                    && let Some(r) = &mut router
+                    && program_name(s.pid).as_ref() == Some(&s.key)
+                {
+                    let _ = r.apply(s.pid, &s.key, "");
+                }
                 let back = config.app_volume(&s.key);
                 let _ = unsafe { s.volume.SetMasterVolume(back, &OUR_CONTEXT) };
             }
+            if let Some(r) = &mut router {
+                r.save(shared)
+            }
+            drop(bridges);
             shared.lock().stopped = true;
             log::info!("volumes given back, engine stopped");
             return Ok(());
         }
 
+        let studio = &config.studio;
+        let input = &studio.strips[MIC].source;
+        if endpoints.iter().any(|d| d.input && &d.id == input) {
+            if hardware(&devices, shared, input).is_err() {
+                shared.lock().hardware = None
+            }
+        } else {
+            let mut s = shared.lock();
+            s.hardware = None;
+            s.mic_request = None;
+        }
+        let mut voice = studio.voice.clone();
+        if monitor {
+            voice.volume *= voice.monitor.clamp(0., 1.)
+        }
+        let mut status: [String; 5] = Default::default();
+        let mut targets: [String; 4] = Default::default();
+        let mut mic_peak = 0.;
+        for i in 0..5 {
+            let strip = &studio.strips[i];
+            if i < MIC && !strip.output.is_empty() {
+                if studio.strips[..MIC].iter().any(|s| s.source == strip.output) {
+                    status[i] = "Output reserved as effects bus".into();
+                } else if strip.output == DEFAULT || endpoints.iter().any(|d| !d.input && d.id == strip.output) {
+                    targets[i] = strip.output.clone();
+                } else {
+                    status[i] = "Output disconnected".into()
+                }
+            }
+            let patch = studio.patch(i, &endpoints, monitor).unwrap_or_else(|e| {
+                status[i] = e.into();
+                None
+            });
+            let Some(patch) = patch else {
+                bridges[i] = None;
+                continue;
+            };
+            if bridges[i].as_ref().is_none_or(|b| b.patch != patch) {
+                bridges[i] = None;
+                bridges[i] = Some(bridge::Bridge::new(i, patch, strip, &voice));
+            }
+            let bridge = bridges[i].as_ref().unwrap();
+            let (ready, peak, error) = bridge.update(strip, &voice);
+            if let Some(error) = error {
+                status[i] = error;
+                if rescan {
+                    bridges[i] = None
+                }
+            } else if ready {
+                if i == MIC {
+                    mic_peak = peak
+                } else {
+                    targets[i] = strip.source.clone()
+                }
+                status[i] = if i == MIC && monitor { "Testing on default output" } else { "Processing" }.into();
+            } else {
+                status[i] = "Starting…".into()
+            }
+        }
         let mut learnt: Vec<AppKey> = Vec::new();
         let mut live: HashMap<AppKey, LiveApp> = HashMap::new();
         for s in sessions.values_mut() {
+            if rescan && s.pid != 0 && program_name(s.pid).as_ref() == Some(&s.key) {
+                let i = config.category_of(&s.key).index();
+                s.route_error = match &mut router {
+                    Some(r) => r.apply(s.pid, &s.key, &targets[i]).is_err(),
+                    None => !targets[i].is_empty(),
+                };
+            }
+            if s.route_error {
+                status[config.category_of(&s.key).index()] = "Windows routing unavailable".into()
+            }
             let Ok(current) = (unsafe { s.volume.GetMasterVolume() }) else { continue };
 
             match s.last_set {
@@ -99,16 +191,15 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
                     learnt.push(s.key.clone());
                 }
                 // someone else moved it since (Windows' volume mixer, the app): that becomes the app's own volume
-                Some(last) if (current - last).abs() > 0.01 => {
-                    if config.adopt_outside_change(&s.key, current, balance) {
-                        learnt.push(s.key.clone());
-                    }
+                Some(last) if (current - last).abs() > 0.01 && config.adopt_outside_change(&s.key, current, balance) => {
+                    learnt.push(s.key.clone());
                 }
                 _ => {}
             }
 
             let target = config.session_level(&s.key, balance);
-            if s.last_set.is_none_or(|l| (l - target).abs() > 0.001) || (current - target).abs() > 0.01
+            if s.last_set.is_none_or(|l| (l - target).abs() > 0.001)
+                || (current - target).abs() > 0.01
                 || (target == 0.0 && current > 0.0)
             {
                 match unsafe { s.volume.SetMasterVolume(target, &OUR_CONTEXT) } {
@@ -124,11 +215,16 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
             e.peak = e.peak.max(peak);
         }
 
+        if let Some(r) = &mut router {
+            r.save(shared)
+        }
         let mut apps: Vec<LiveApp> = live.into_values().collect();
         apps.sort_by_cached_key(|a| crate::model::display_name(&a.key).to_lowercase());
         {
             let mut s = shared.lock();
             s.apps = apps;
+            s.status = status;
+            s.mic_peak = mic_peak;
             // only the app volumes it learnt are the engine's to write: anything the window changed meanwhile stays
             for key in learnt {
                 let v = config.app_volume(&key);
@@ -142,7 +238,11 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
 }
 
 /// Finds the sessions of every active playback device: new ones are added, ended ones dropped.
-fn scan(devices: &IMMDeviceEnumerator, sessions: &mut HashMap<String, Session>, names: &mut HashMap<u32, Option<AppKey>>) -> windows::core::Result<()> {
+fn scan(
+    devices: &IMMDeviceEnumerator,
+    sessions: &mut HashMap<String, Session>,
+    names: &mut HashMap<u32, Option<AppKey>>,
+) -> windows::core::Result<()> {
     for s in sessions.values_mut() {
         s.seen = false;
     }
@@ -162,7 +262,11 @@ fn scan(devices: &IMMDeviceEnumerator, sessions: &mut HashMap<String, Session>, 
     Ok(())
 }
 
-fn add(control: IAudioSessionControl, sessions: &mut HashMap<String, Session>, names: &mut HashMap<u32, Option<AppKey>>) -> windows::core::Result<()> {
+fn add(
+    control: IAudioSessionControl,
+    sessions: &mut HashMap<String, Session>,
+    names: &mut HashMap<u32, Option<AppKey>>,
+) -> windows::core::Result<()> {
     if unsafe { control.GetState()? } == AudioSessionStateExpired {
         return Ok(());
     }
@@ -172,10 +276,17 @@ fn add(control: IAudioSessionControl, sessions: &mut HashMap<String, Session>, n
         s.seen = true;
         return Ok(());
     }
-    let key = if unsafe { c2.IsSystemSoundsSession() } == S_OK {
+    let system = unsafe { c2.IsSystemSoundsSession() } == S_OK;
+    let pid = if system { 0 } else { unsafe { c2.GetProcessId()? } };
+    if !system && pid == 0 {
+        return Ok(());
+    }
+    if pid == std::process::id() {
+        return Ok(());
+    }
+    let key = if pid == 0 {
         SYSTEM_SOUNDS.to_string()
     } else {
-        let pid = unsafe { c2.GetProcessId()? };
         // (a program Windows will not name, such as a protected one, is left alone)
         let Some(key) = names.entry(pid).or_insert_with(|| program_name(pid)).clone() else { return Ok(()) };
         key
@@ -183,7 +294,7 @@ fn add(control: IAudioSessionControl, sessions: &mut HashMap<String, Session>, n
     let volume: ISimpleAudioVolume = control.cast()?;
     let meter: Option<IAudioMeterInformation> = control.cast().ok();
     log::info!("session: {key}");
-    sessions.insert(id, Session { key, control, volume, meter, last_set: None, seen: true });
+    sessions.insert(id, Session { key, pid, route_error: false, control, volume, meter, last_set: None, seen: true });
     Ok(())
 }
 
@@ -213,4 +324,62 @@ fn program_name(pid: u32) -> Option<AppKey> {
         let name = path.rsplit(['\\', '/']).next()?.to_lowercase();
         (!name.is_empty()).then_some(name)
     }
+}
+
+fn enumerate(devices: &IMMDeviceEnumerator) -> windows::core::Result<Vec<Device>> {
+    let mut result = Vec::new();
+    unsafe {
+        for flow in [eRender, eCapture] {
+            let default = devices
+                .GetDefaultAudioEndpoint(flow, eConsole)
+                .and_then(|d| d.GetId())
+                .map(|p| take_string(p))
+                .unwrap_or_default();
+            let list = devices.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
+            for i in 0..list.GetCount()? {
+                let Ok(device) = list.Item(i) else { continue };
+                let Ok(ptr) = device.GetId() else { continue };
+                let id = take_string(ptr);
+                let name = device
+                    .OpenPropertyStore(STGM_READ)
+                    .and_then(|s| s.GetValue(&PKEY_Device_FriendlyName))
+                    .and_then(|mut v| {
+                        let name = PropVariantToStringAlloc(&v).map(|p| take_string(p));
+                        let _ = PropVariantClear(&mut v);
+                        name
+                    })
+                    .unwrap_or_else(|_| id.clone());
+                result.push(Device { input: flow == eCapture, default: id == default, id, name });
+            }
+        }
+    }
+    Ok(result)
+}
+
+// Read the selected endpoint, but write only in response to an explicit device control.
+// In particular, loading a saved configuration must never unmute a microphone.
+fn hardware(devices: &IMMDeviceEnumerator, shared: &Shared, id: &str) -> windows::core::Result<()> {
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    let command = shared.lock().mic_request.take();
+    if id.is_empty() {
+        shared.lock().hardware = None;
+        return Ok(());
+    }
+    unsafe {
+        let device = devices.GetDevice(&windows::core::HSTRING::from(id))?;
+        let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
+        if let Some((requested, change)) = command
+            && requested == id
+        {
+            match change {
+                crate::shared::MicChange::Level(v) => volume.SetMasterVolumeLevelScalar(v.clamp(0., 1.), &OUR_CONTEXT)?,
+                crate::shared::MicChange::Mute(m) => volume.SetMute(m, &OUR_CONTEXT)?,
+            }
+        }
+        let value = volume.GetMasterVolumeLevelScalar()?;
+        let muted = volume.GetMute()?.as_bool();
+        let peak = device.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).and_then(|m| m.GetPeakValue()).unwrap_or(0.);
+        shared.lock().hardware = Some((id.to_string(), value, muted, peak));
+    }
+    Ok(())
 }

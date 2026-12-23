@@ -14,6 +14,9 @@ mod look;
 mod model;
 mod platform;
 mod shared;
+mod studio;
+mod dsp;
+mod profiles;
 mod window;
 
 #[cfg(windows)]

@@ -3,6 +3,8 @@
 //! Nothing here waits: the engine and the headset reader run on their own threads and meet the window in `Shared`, which
 //! is held only to copy in or out.
 
+mod studio_ui;
+use studio_ui::StudioUi;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -23,17 +25,23 @@ use crate::shared::{AppFilter, Headset, LiveApp, Shared};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Mixer,
+    Equalizer,
+    Profiles,
+    Microphone,
     Apps,
     Headset,
     Settings,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::Mixer, Page::Apps, Page::Headset, Page::Settings];
+    const ALL: [Page; 7] = [Page::Mixer, Page::Equalizer, Page::Profiles, Page::Microphone, Page::Apps, Page::Headset, Page::Settings];
 
     fn label(self) -> &'static str {
         match self {
             Page::Mixer => "Mixer",
+            Page::Equalizer => "Equalizer",
+            Page::Profiles => "Profiles",
+            Page::Microphone => "Microphone",
             Page::Apps => "Apps",
             Page::Headset => "Headset",
             Page::Settings => "Settings",
@@ -43,6 +51,9 @@ impl Page {
     fn icon(self) -> &'static str {
         match self {
             Page::Mixer => "icons/sliders-horizontal.svg",
+            Page::Equalizer => "icons/audio-lines.svg",
+            Page::Profiles => "icons/library.svg",
+            Page::Microphone => "icons/mic.svg",
             Page::Apps => "icons/layout-grid.svg",
             Page::Headset => "icons/headset.svg",
             Page::Settings => "icons/settings.svg",
@@ -207,6 +218,11 @@ impl Render for DragPreview {
 
 /// What the window draws, copied out of `Shared` once per frame.
 struct Frame {
+    devices: Vec<crate::studio::Device>,
+    status: [String; 5],
+    mic_peak: f32,
+    hardware: Option<(String, f32, bool, f32)>,
+    monitor: bool,
     config: Config,
     apps: Vec<LiveApp>,
     headset: Option<Headset>,
@@ -215,6 +231,7 @@ struct Frame {
 }
 
 pub struct MixerWindow {
+    studio: StudioUi,
     shared: Shared,
     page: Page,
     drag: Option<CardDrag>,
@@ -272,7 +289,9 @@ impl MixerWindow {
         let look = if config.hyperglass_enabled { base_look } else { look::opaque(base_look) };
         look::apply(&look, window, cx);
 
+        let studio = StudioUi::new(&config.studio, window, cx, &mut subscriptions);
         let mut this = MixerWindow {
+            studio,
             shared,
             page: Page::Mixer,
             drag: None,
@@ -435,10 +454,11 @@ impl MixerWindow {
     }
 
     fn sync_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (config, apps, headset_live) = {
+        let (config, apps, headset_live, peak, hardware) = {
             let s = self.shared.lock();
-            (s.config.clone(), s.apps.clone(), s.config.use_wheel && s.headset.is_some())
+            (s.config.clone(), s.apps.clone(), s.config.use_wheel && s.headset.is_some(), s.mic_peak, s.hardware.clone())
         };
+        self.studio.sync(&config.studio, peak, hardware, window, cx);
         for app in &apps {
             let v = config.app_volume(&app.key) * 100.;
             let state = self.app_slider(&app.key, v, cx);
@@ -494,6 +514,11 @@ impl MixerWindow {
     fn frame(&self) -> Frame {
         let s = self.shared.lock();
         Frame {
+            hardware: s.hardware.clone(),
+            devices: s.devices.clone(),
+            status: s.status.clone(),
+            mic_peak: s.mic_peak,
+            monitor: s.monitor_until.is_some_and(|t| t > std::time::Instant::now()),
             config: s.config.clone(),
             apps: s.apps.clone(),
             headset: s.headset.clone(),
@@ -560,17 +585,25 @@ impl Render for MixerWindow {
         }
         let f = self.frame();
         let p = self.look.palette;
-        // rustyfiles' frame: the page sits on its own wash, inset from the window's edge by the side bar's gap
-        let page = match self.page {
-            Page::Mixer => self.mixer_page(&f, &p, cx).into_any_element(),
-            Page::Apps => self.apps_page(&f, &p, cx).into_any_element(),
-            Page::Headset => self.headset_page(&f, &p, cx).into_any_element(),
-            Page::Settings => self.settings_page(&f, &p, window, cx).into_any_element(),
+        let page = if self.studio.picker.is_some() {
+            self.devices_page(&f, &p, cx).into_any_element()
+        } else {
+            match self.page {
+                Page::Equalizer => self.eq_page(&f, &p, cx).into_any_element(),
+                Page::Profiles => self.profiles_page(&f, &p, cx).into_any_element(),
+                Page::Microphone => self.mic_page(&f, &p, cx).into_any_element(),
+                Page::Mixer => self.mixer_page(&f, &p, cx).into_any_element(),
+                Page::Apps => self.apps_page(&f, &p, cx).into_any_element(),
+                Page::Headset => self.headset_page(&f, &p, cx).into_any_element(),
+                Page::Settings => self.settings_page(&f, &p, window, cx).into_any_element(),
+            }
         };
         v_flex()
             .size_full()
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && this.drag.take().is_some() {
+                if event.keystroke.key == "escape" && this.studio.picker.take().is_some() {
+                    cx.notify();
+                } else if event.keystroke.key == "escape" && this.drag.take().is_some() {
                     cx.stop_active_drag(window);
                     cx.stop_propagation();
                     cx.notify();
@@ -579,26 +612,26 @@ impl Render for MixerWindow {
             .bg(p.window_bg)
             .text_color(p.text)
             .child(TitleBar::new().bg(p.titlebar_bg).border_color(p.divider).child(self.title_bar()))
+            .child(self.navigation(&p, cx))
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
                     .overflow_hidden()
-                    .child(self.side_bar(&f, &p, cx))
                     .child(
                         v_flex()
                             .id("page")
                             .flex_1()
                             .min_w_0()
-                            .mr_2()
+                            .mx_2()
                             .my_2()
                             .rounded(px(8.))
                             .bg(p.content_bg)
                             .border_1()
                             .border_color(p.border)
-                            .px(px(22.))
-                            .py(px(20.))
+                            .px(px(16.))
+                            .py(px(12.))
                             .gap(px(18.))
                             .overflow_y_scroll()
                             .when_some(f.engine_error.clone(), |el, e| {
@@ -655,16 +688,9 @@ impl MixerWindow {
             }))
     }
 
-    fn side_bar(&self, f: &Frame, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn navigation(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let pp = *p;
-        v_flex()
-            .w(px(216.))
-            .flex_none()
-            .h_full()
-            .px_2()
-            .pt_1()
-            .pb_2()
-            .gap(px(2.))
+        h_flex().flex_none().justify_center().px_2().py_1().gap_1()
             .bg(p.sidebar_bg)
             .children(Page::ALL.into_iter().map(|page| {
                 let on = page == self.page;
@@ -672,13 +698,13 @@ impl MixerWindow {
                     .id(page.label())
                     .relative()
                     .h(px(36.))
-                    .px_3()
+                    .px_2()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap_1p5()
                     .rounded(px(8.))
                     .cursor_pointer()
-                    .text_sm()
+                    .text_xs()
                     .when(on, |el| {
                         // rustyfiles' selection: a raised pill of glass with the accent bar at its left edge
                         el.bg(pp.tab_active).border_1().border_color(pp.border).shadow(rim(&pp)).child(
@@ -689,12 +715,11 @@ impl MixerWindow {
                     .child(icon(page.icon(), if on { pp.accent } else { pp.text_secondary }))
                     .child(page.label())
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.studio.picker = None;
                         this.page = page;
                         cx.notify();
                     }))
             }))
-            .child(div().flex_1())
-            .child(self.headset_card(f, p))
     }
 
     fn headset_card(&self, f: &Frame, p: &Palette) -> impl IntoElement {
@@ -723,9 +748,10 @@ impl MixerWindow {
 
     fn mixer_page(&mut self, f: &Frame, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let playing = f.apps.iter().filter(|a| a.active && !f.config.hidden_apps.contains(&a.key)).count();
-        let cards: Vec<AnyElement> = Category::ALL.into_iter().map(|c| self.category_card(c, f, p, cx).into_any_element()).collect();
+        let mut cards: Vec<AnyElement> = Category::ALL.into_iter().map(|c| self.category_card(c, f, p, cx).into_any_element()).collect();
+        cards.push(self.mic_strip(f, p, cx).into_any_element());
         v_flex()
-            .gap(px(18.))
+            .gap(px(12.))
             .min_h_full()
             .child(
                 h_flex()
@@ -736,10 +762,14 @@ impl MixerWindow {
                         0 => "Nothing playing".to_string(),
                         1 => "1 app playing".to_string(),
                         n => format!("{n} apps playing"),
-                    })),
+                    }))
+                    .child(div().flex_1())
+                    .when_some(f.headset.as_ref(), |el, h| el.child(div().text_xs().text_color(p.ok()).child(format!("{} connected", h.name)))),
             )
-            .child(self.chatmix_strip(f, p))
-            .child(h_flex().flex_1().items_start().gap_3().children(cards))
+            .child(h_flex().gap_3().items_stretch()
+                .child(self.master_strip(f, p, cx))
+                .child(div().flex_1().child(self.chatmix_strip(f,p))))
+            .child(h_flex().items_stretch().gap_2().children(cards))
     }
 
     fn chatmix_strip(&self, f: &Frame, p: &Palette) -> impl IntoElement {
@@ -818,7 +848,7 @@ impl MixerWindow {
         let note = if ch.muted {
             "Muted".to_string()
         } else if (level - ch.volume).abs() > 0.005 {
-            format!("{:.0}% after the wheel", level * 100.)
+            format!("{:.0}% effective", level * 100.)
         } else {
             String::new()
         };
@@ -845,7 +875,7 @@ impl MixerWindow {
             .flex_1()
             .min_w_0()
             .gap_3()
-            .p(px(14.))
+            .p(px(10.))
             .rounded(px(8.))
             .bg(p.tile_bg)
             .border_1()
@@ -900,13 +930,17 @@ impl MixerWindow {
                             })),
                     ),
             )
-            .child(
-                v_flex()
-                    .gap_0p5()
-                    .child(div().text_3xl().font_semibold().line_height(px(34.)).child(if ch.muted { "Muted".to_string() } else { format!("{:.0}%", ch.volume * 100.) }))
-                    .child(div().h(px(16.)).text_xs().text_color(p.text_secondary).child(if ch.muted { String::new() } else { note })),
-            )
-            .child(Slider::new(&self.categories[c.index()]).bg(color).text_color(white()).accessibility_label(format!("{} volume", c.name())))
+            .child(self.device_button(c.index(), false, f, p, cx))
+            .child(self.profile_button(c.index(), f, p, cx))
+            .child(self.fader(
+                &self.categories[c.index()], c.name(), color, ch.volume, ch.muted,
+                f.apps.iter()
+                    .filter(|a| f.config.category_of(&a.key) == c && !f.config.hidden_apps.contains(&a.key))
+                    .map(|a| a.peak * level * f.config.app_volume(&a.key))
+                    .fold(0., f32::max),
+                if f.status[c.index()].is_empty() { note } else { f.status[c.index()].clone() },
+                p,
+            ))
             .child(div().h(px(1.)).bg(p.border).mt_1())
             .when(empty, |el| el.child(div().py_2().text_sm().text_color(pp.text_secondary).child("Drag an app here")))
             .children(rows)
@@ -1113,6 +1147,7 @@ impl MixerWindow {
         v_flex()
             .gap_4()
             .child(div().text_xl().font_semibold().child("Headset"))
+            .child(self.headset_card(f,p))
             .child(div().text_sm().text_color(p.text_secondary).child(status))
             .child(
                 h_flex()
