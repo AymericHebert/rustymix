@@ -179,3 +179,6 @@ mod tests {
         assert_eq!(audio, [0.; SAMPLES]);
     }
 }
+
+#[cfg(test)]
+mod signals;
