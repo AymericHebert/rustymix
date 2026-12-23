@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const NAMES: [&str; 5] = ["Game", "Chat", "Media", "Aux", "Mic"];
+pub const VIRTUAL_MIC: &str = "@rustymix-mic";
 pub const MIC: usize = 4;
 pub const DEFAULT: &str = "@default";
 pub const HZ: [f32; 10] = [32., 64., 125., 250., 500., 1000., 2000., 4000., 8000., 16000.];
@@ -62,6 +63,7 @@ pub struct Voice {
     pub volume: f32,
     pub muted: bool,
     pub monitor: f32,
+    pub always_stream: bool,
 }
 impl Default for Voice {
     fn default() -> Self {
@@ -75,6 +77,7 @@ impl Default for Voice {
             volume: 1.,
             muted: false,
             monitor: 0.25,
+            always_stream: false,
         }
     }
 }
@@ -109,6 +112,24 @@ pub struct Device {
     pub name: String,
     pub input: bool,
     pub default: bool,
+    pub native: bool,
+    pub listening: Option<bool>,
+}
+
+// Require a unique pair. Do not guess when an adapter is partially installed or duplicated.
+pub fn mic_pair(devices: &[Device]) -> Result<(&Device, &Device), &'static str> {
+    let mut capture = devices.iter().filter(|d| d.native && d.input);
+    let mut feed = devices.iter().filter(|d| d.native && !d.input);
+    let (Some(input), Some(output)) = (capture.next(), feed.next()) else {
+        return Err("RustyMix mic driver missing or disabled");
+    };
+    if capture.next().is_some() || feed.next().is_some() {
+        return Err("Multiple RustyMix mic adapters");
+    }
+    if output.default {
+        return Err("Change the Windows default output from Mic Feed");
+    }
+    Ok((input, output))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -129,12 +150,26 @@ impl Studio {
         }
         let target = if mic && monitor { DEFAULT } else { &strip.output };
         if target.is_empty() {
-            return Err(if mic { "Choose a cable output or test with headphones" } else { "Choose a final output for EQ" });
+            return Err(if mic { "Choose a mic send or test with headphones" } else { "Choose a final output for EQ" });
         }
-        let Some(from) = devices.iter().find(|d| d.input == mic && d.id == strip.source) else {
+        let Some(from) = devices.iter().find(|d| !d.native && d.input == mic && d.id == strip.source) else {
             return Err("Source disconnected");
         };
-        let Some(to) = devices.iter().find(|d| !d.input && (d.id == target || (target == DEFAULT && d.default))) else {
+        let to = if mic && target == VIRTUAL_MIC {
+            let (capture, feed) = mic_pair(devices)?;
+            if !self.voice.always_stream {
+                match capture.listening {
+                    Some(true) => {}
+                    Some(false) => return Err("Waiting for a recording app"),
+                    None => return Err("Cannot detect recording apps. Try Always stream."),
+                }
+            }
+            feed
+        } else if let Some(device) =
+            devices.iter().find(|d| !d.native && !d.input && (d.id == target || (target == DEFAULT && d.default)))
+        {
+            device
+        } else {
             return Err("Output disconnected");
         };
         let buses = &self.strips[..MIC];
@@ -169,6 +204,7 @@ mod tests {
             name: n.into(),
             input: n == "mic",
             default: n == "speakers",
+            ..Default::default()
         });
         assert_eq!(s.patch(MIC, &d, true), Ok(None));
         s.strips[0].source = "cable".into();
@@ -184,5 +220,43 @@ mod tests {
         assert!(s.patch(MIC, &d, true).unwrap().is_some());
         s.voice.muted = true;
         assert_eq!(s.patch(MIC, &d, true), Ok(None));
+    }
+
+    #[test]
+    fn virtual_mic_requires_a_listener_and_never_falls_back_to_speakers() {
+        let mut studio = Studio::default();
+        let mut d = ["mic", "headphones", "capture", "feed"].map(|id| Device {
+            id: id.into(),
+            input: matches!(id, "mic" | "capture"),
+            native: matches!(id, "capture" | "feed"),
+            default: id == "headphones",
+            ..Default::default()
+        });
+        studio.strips[MIC].source = "mic".into();
+        studio.strips[MIC].output = VIRTUAL_MIC.into();
+        assert!(studio.patch(MIC, &d[..3], false).is_err());
+        assert!(studio.patch(MIC, &d, false).is_err());
+        d[2].listening = Some(false);
+        assert_eq!(studio.patch(MIC, &d, false), Err("Waiting for a recording app"));
+        assert_eq!(studio.patch(MIC, &d, true).unwrap().unwrap().to, "headphones");
+        studio.voice.always_stream = true;
+        assert_eq!(studio.patch(MIC, &d, false).unwrap().unwrap().to, "feed");
+        studio.voice.always_stream = false;
+        d[2].listening = Some(true);
+        assert_eq!(studio.patch(MIC, &d, false).unwrap().unwrap().to, "feed");
+        studio.voice.muted = true;
+        assert_eq!(studio.patch(MIC, &d, false), Ok(None));
+        studio.voice.muted = false;
+        d[3].default = true;
+        assert!(studio.patch(MIC, &d, false).is_err());
+        d[3].default = false;
+        studio.strips[MIC].source = "capture".into();
+        assert!(studio.patch(MIC, &d, false).is_err());
+        studio.strips[0].source = "feed".into();
+        studio.strips[0].output = DEFAULT.into();
+        assert!(studio.patch(0, &d, false).is_err());
+        let mut duplicate = d.to_vec();
+        duplicate.push(d[2].clone());
+        assert!(mic_pair(&duplicate).is_err());
     }
 }

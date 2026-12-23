@@ -1148,17 +1148,11 @@ NTSTATUS CMiniportWaveRTStream::SetState
 
             if (m_ulNotificationIntervalMs > 0)
             {
-                // Set timer for 1 ms. This will cause DPC to run every 1 ms but driver will send out
-                // notification events only after notification interval. This timer is used by Simple Audio Sample to
-                // emulate hardware and send out notification event. Real hardware should not use this
-                // timer to fire notification event as it will drain power if the timer is running at 1 msec.
-                ExSetTimer
-                (
-                    m_pNotificationTimer,
-                    (-1) * HNSTIME_PER_MILLISECOND,
-                    HNSTIME_PER_MILLISECOND, // 1 ms
-                    NULL
-                 );
+                // Check twice per packet instead of waking every millisecond.
+                // TimerNotifyRT carries timing error forward across notifications.
+                const LONGLONG tick = max(1UL, m_ulNotificationIntervalMs / 2) *
+                    static_cast<LONGLONG>(HNSTIME_PER_MILLISECOND);
+                ExSetTimer(m_pNotificationTimer, -tick, tick, NULL);
 
             }
 

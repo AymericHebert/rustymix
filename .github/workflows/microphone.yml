@@ -19,6 +19,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: microsoft/setup-msbuild@v2
       - uses: NuGet/setup-nuget@v2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: wdk-${{ runner.os }}-${{ hashFiles('driver/packages.config') }}
       - run: ./driver/build.ps1
       - uses: actions/upload-artifact@v4
         with:
