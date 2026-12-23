@@ -183,7 +183,6 @@ PKEY_AudioEndpoint_Supports_EventDriven_Mode = "{1DA5D803-D492-4EDD-8C23-E0C0FFE
 
 ProviderName = "RustyMix"
 MfgName      = "RustyMix"
-MsCopyRight  = "RustyMix contributors"
 
 RustyMixMic_SA.DeviceDesc="RustyMix Microphone"
 RustyMixMic.SvcDesc="RustyMix Microphone Driver"
@@ -194,5 +193,3 @@ RustyMixMic.TopologySpeaker.szPname="RustyMix Mic Feed"
 
 RustyMixMic.WaveMicArray1.szPname="RustyMix Microphone"
 RustyMixMic.TopologyMicArray1.szPname="RustyMix Microphone"
-
-MicArray1CustomName= "RustyMix Microphone"

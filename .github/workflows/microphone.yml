@@ -18,12 +18,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: microsoft/setup-msbuild@v2
+        with:
+          msbuild-architecture: x64
       - uses: NuGet/setup-nuget@v2
       - uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
           key: wdk-${{ runner.os }}-${{ hashFiles('driver/packages.config') }}
       - run: ./driver/build.ps1
+      - name: Verify unsigned package is rejected before installation
+        shell: pwsh
+        run: |
+          try {
+            ./driver/install-signed.ps1 -Package ./driver/out -SignTool unused -DevCon unused
+            throw 'Unsigned package was accepted'
+          } catch {
+            if ($_.Exception.Message -ne 'A valid Microsoft-signed catalog is required.') { throw }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: RustyMixMic-unsigned-x64

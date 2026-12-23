@@ -17,7 +17,7 @@
 RustyMix is a standalone companion to [rustyfiles](https://github.com/gelenmedya/rustyfiles).
 By default each app keeps its current output. You can select a device for each playback group, adjust the Windows microphone and use ChatMix without installing a driver.
 
-**Channel strips preview** adds ten-band EQ, [AutoEq](https://github.com/jaakkopasanen/AutoEq) downloads and mic processing with RNNoise. Independent playback effects require a dedicated virtual playback device per processed group. Sending a processed mic into another app requires a separate virtual cable. See the [setup guide and hardware checklist](docs/channel-strips.md). Build this branch from source to try the preview.
+**Channel strips preview** adds ten-band EQ, [AutoEq](https://github.com/jaakkopasanen/AutoEq) downloads and mic processing with RNNoise. Independent playback effects require a dedicated virtual playback device per processed group. The [optional RustyMix Microphone driver](driver/README.md) for Windows 11 x64 is under development and requires Microsoft signing before normal installation. Until then, use an installed virtual cable for the processed mic. See the [setup guide and hardware checklist](docs/channel-strips.md). Build this branch from source to try the preview.
 
 
 

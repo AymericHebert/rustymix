@@ -424,3 +424,45 @@ fn hardware(devices: &IMMDeviceEnumerator, shared: &Shared, id: &str, meter: boo
     }
     Ok(())
 }
+
+/// Run on a Windows lab host with the signed adapter installed and other clients closed.
+/// Opens only the virtual capture endpoint. Neither records samples nor touches a physical mic.
+#[test]
+#[ignore = "requires the signed RustyMix virtual microphone on an idle Windows host"]
+fn virtual_mic_session_lifecycle() -> windows::core::Result<()> {
+    use windows::Win32::Media::Audio::{AUDCLNT_SHAREMODE_SHARED, IAudioClient};
+    use windows::Win32::System::WinRT::RoUninitialize;
+    unsafe {
+        RoInitialize(RO_INIT_MULTITHREADED)?;
+        struct Apartment;
+        impl Drop for Apartment {
+            fn drop(&mut self) {
+                unsafe { RoUninitialize() };
+            }
+        }
+        let _guard = Apartment;
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let endpoints = enumerate(&devices)?;
+        let (mic, _) = crate::studio::mic_pair(&endpoints).expect("missing or ambiguous adapter");
+        assert_eq!(mic.listening, Some(false), "close all other recording applications");
+        let device = devices.GetDevice(&windows::core::HSTRING::from(&mic.id))?;
+        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+        let format = client.GetMixFormat()?;
+        let result = client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 400000, 0, format, None);
+        CoTaskMemFree(Some(format.cast()));
+        result?;
+        let wait_for_session = |active| -> windows::core::Result<()> {
+            for _ in 0..40 {
+                if recording_active(&device)? == active {
+                    return Ok(());
+                }
+                std::thread::sleep(TICK);
+            }
+            panic!("expected recording session active = {active}");
+        };
+        client.Start()?;
+        wait_for_session(true)?;
+        client.Stop()?;
+        wait_for_session(false)
+    }
+}

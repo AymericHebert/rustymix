@@ -33,11 +33,21 @@ The bundled FPS focus, Open world, Clear voice, Warm bass, Cinema and Studio voi
 
 ## Set up a microphone
 
-1. In **Microphone**, select a physical input. With no send configured, the Mixer mic strip controls the selected Windows device. During a test or with a cable selected it controls only the processed send. The Windows mic slider and **Mute device** affect all apps using that device. These are explicit system changes and remain in effect when RustyMix quits.
+1. In **Microphone**, select a physical input. With no send configured, the Mixer mic strip controls the selected Windows device. During a test or with a send selected it controls only the processed send. The Windows mic slider and **Mute device** affect all apps using that device. These are explicit system changes and remain in effect when RustyMix quits.
 2. With headphones selected as your Windows default, use **Test for 10s** to hear the processed mic. The test temporarily redirects the send to the default output. It stops automatically and resumes the configured send. No recording is saved.
 3. Adjust the send level, RNNoise strength, noise gate, compressor and mic EQ. **Mute send** stops the RustyMix stream only. Apps recording the physical device directly still hear that device.
-4. To use processing in other apps, select the playback end of a separate virtual cable under **Send to**. Choose its corresponding recording end in Discord, OBS or your call app. Never send the mic to speakers or back into its own recording path. RustyMix cannot identify every third-party cable pair.
+4. For a third-party cable, select the playback end of a separate virtual cable under **Send to**. Choose its corresponding recording end in Discord, OBS or your call app. Never send the mic to speakers or back into its own recording path. RustyMix cannot identify every third-party cable pair.
 5. Set **Send to** to **Off** to stop forwarding. A saved send resumes on launch, including when running in the tray. If a stream will not open, check Windows desktop mic permission, cable availability and shared-mode format.
+
+## Discord input
+
+The optional [RustyMix driver](../driver/README.md) creates a Windows recording device. The app alone cannot create this device. The current driver build is unsigned and is not ready for normal installation.
+
+Once a signed driver is installed, choose your physical microphone as **Input** and **RustyMix Microphone** under **Send to**. In Discord, open **User Settings → Voice & Video → Input Device** and select the recording device shown in RustyMix. Leave Discord output on your headset. Use Discord’s mic test and try disabling Discord noise suppression while tuning RNNoise.
+
+By default the physical mic stream and effects worker open when Windows reports an active recording session on the virtual microphone. Detection runs once per second. If the app stays on **Waiting for a recording app** during a call, **Always stream** keeps processing active even in the tray. Mute or disable the send to stop it. Any recording app with microphone access can listen and any app playing to Mic Feed can contribute audio. Keep the feed off your default outputs. The native pair is reserved for the mic and cannot be used as a playback EQ bus.
+
+**Using an existing VB-CABLE instead** — select **CABLE Input** in RustyMix under **Send to** and **CABLE Output** as Discord’s input. Cable processing runs continuously while the send is enabled. If Discord does not list it, check **Windows Settings → System → Sound → Input**, allow desktop apps under **Privacy & security → Microphone**, then fully quit and reopen Discord.
 
 ## Hardware verification checklist
 
