@@ -8,6 +8,8 @@ repository = "https://github.com/AymericHebert/rustymix"
 publish = false
 
 [dependencies]
+nnnoiseless = { version = "0.5", default-features = false }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 gpui-kit = "1.0.0"
 # the window's own handle, for HyperGlass
 raw-window-handle = "0.6"
@@ -28,6 +30,10 @@ tray-icon = "0.28"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Media_Audio",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_System_WinRT",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_System_Variant",
     "Win32_Media_Audio_Endpoints",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",

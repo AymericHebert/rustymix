@@ -1,0 +1,188 @@
+//! Persistent mixer controls and route validation. An empty route leaves Windows alone.
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const NAMES: [&str; 5] = ["Game", "Chat", "Media", "Aux", "Mic"];
+pub const MIC: usize = 4;
+pub const DEFAULT: &str = "@default";
+pub const HZ: [f32; 10] = [32., 64., 125., 250., 500., 1000., 2000., 4000., 8000., 16000.];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Filter {
+    #[default]
+    Peak,
+    LowShelf,
+    HighShelf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Band {
+    pub kind: Filter,
+    pub hz: f32,
+    pub db: f32,
+    pub q: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Equalizer {
+    pub name: String,
+    pub bands: [Band; 10],
+    pub preamp: f32,
+}
+impl Default for Equalizer {
+    fn default() -> Self {
+        Self { name: "Flat".into(), bands: HZ.map(|hz| Band { kind: Filter::Peak, hz, db: 0., q: 1. }), preamp: 0. }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Strip {
+    // Final playback endpoint. For Mic this is the playback side of a virtual cable.
+    pub output: String,
+    // Dedicated silent playback endpoint for group loopback, or physical input for Mic.
+    pub source: String,
+    pub eq: Equalizer,
+    pub bypass: bool,
+    pub width: f32,
+    pub boost: f32,
+    pub smart: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Voice {
+    pub suppression: bool,
+    pub strength: f32,
+    pub gate: bool,
+    pub threshold: f32,
+    pub compress: bool,
+    pub ratio: f32,
+    pub volume: f32,
+    pub muted: bool,
+    pub monitor: f32,
+}
+impl Default for Voice {
+    fn default() -> Self {
+        Self {
+            suppression: false,
+            strength: 0.8,
+            gate: false,
+            threshold: -48.,
+            compress: false,
+            ratio: 3.,
+            volume: 1.,
+            muted: false,
+            monitor: 0.25,
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Studio {
+    pub previous_outputs: BTreeMap<String, [String; 3]>,
+    pub master: f32,
+    pub muted: bool,
+    pub strips: [Strip; 5],
+    pub voice: Voice,
+    pub library: BTreeMap<String, Equalizer>,
+    pub favorites: BTreeSet<String>,
+}
+impl Default for Studio {
+    fn default() -> Self {
+        Self {
+            previous_outputs: Default::default(),
+            master: 1.,
+            muted: false,
+            strips: Default::default(),
+            voice: Voice::default(),
+            library: Default::default(),
+            favorites: Default::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub input: bool,
+    pub default: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Patch {
+    pub from: String,
+    pub to: String,
+}
+
+impl Studio {
+    pub fn patch(&self, i: usize, devices: &[Device], monitor: bool) -> Result<Option<Patch>, &'static str> {
+        let strip = &self.strips[i];
+        let mic = i == MIC;
+        if strip.source.is_empty() {
+            return Ok(None);
+        }
+        if mic && self.voice.muted {
+            return Ok(None);
+        }
+        let target = if mic && monitor { DEFAULT } else { &strip.output };
+        if target.is_empty() {
+            return Err(if mic { "Choose a cable output or test with headphones" } else { "Choose a final output for EQ" });
+        }
+        let Some(from) = devices.iter().find(|d| d.input == mic && d.id == strip.source) else {
+            return Err("Source disconnected");
+        };
+        let Some(to) = devices.iter().find(|d| !d.input && (d.id == target || (target == DEFAULT && d.default))) else {
+            return Err("Output disconnected");
+        };
+        let buses = &self.strips[..MIC];
+        if buses.iter().any(|b| b.source == to.id) {
+            return Err("Output is already an effects bus");
+        }
+        if !mic
+            && (from.default
+                || buses.iter().filter(|b| b.source == from.id).count() > 1
+                || self.strips.iter().any(|s| s.output == from.id))
+        {
+            return Err("Use a dedicated non-default effects bus");
+        }
+        if mic && !monitor && buses.iter().any(|b| b.output == to.id) {
+            return Err("Choose a separate cable for the mic");
+        }
+        if mic && !monitor && to.default {
+            return Err("Use a dedicated cable for mic output");
+        }
+        Ok(Some(Patch { from: from.id.clone(), to: to.id.clone() }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn loop_prevention_and_capture_opt_in() {
+        let mut s = Studio::default();
+        let d = ["speakers", "cable", "mic"].map(|n| Device {
+            id: n.into(),
+            name: n.into(),
+            input: n == "mic",
+            default: n == "speakers",
+        });
+        assert_eq!(s.patch(MIC, &d, true), Ok(None));
+        s.strips[0].source = "cable".into();
+        s.strips[0].output = DEFAULT.into();
+        assert_eq!(s.patch(0, &d, false).unwrap().unwrap().to, "speakers");
+        s.strips[1].source = "cable".into();
+        assert!(s.patch(0, &d, false).is_err());
+        s.strips[1].source.clear();
+        s.strips[0].output = "cable".into();
+        assert!(s.patch(0, &d, false).is_err());
+        s.strips[MIC].source = "mic".into();
+        assert!(s.patch(MIC, &d, false).is_err());
+        assert!(s.patch(MIC, &d, true).unwrap().is_some());
+        s.voice.muted = true;
+        assert_eq!(s.patch(MIC, &d, true), Ok(None));
+    }
+}

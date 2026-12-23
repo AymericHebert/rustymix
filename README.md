@@ -15,10 +15,11 @@
 </p>
 
 RustyMix is a standalone companion to [rustyfiles](https://github.com/gelenmedya/rustyfiles).
-It adjusts Windows audio sessions directly, so each app keeps its current output device.
-You can use any headset or speakers without installing a driver or creating virtual audio devices.
+By default each app keeps its current output. You can select a device for each playback group, adjust the Windows microphone and use ChatMix without installing a driver.
 
-![RustyMix 0.2.0 showing the ChatMix balance and four volume groups](docs/screenshot.png)
+**Channel strips preview** adds ten-band EQ, [AutoEq](https://github.com/jaakkopasanen/AutoEq) downloads and mic processing with RNNoise. Independent playback effects require a dedicated virtual playback device per processed group. Sending a processed mic into another app requires a separate virtual cable. See the [setup guide and hardware checklist](docs/channel-strips.md). Build this branch from source to try the preview.
+
+
 
 ## Install
 
@@ -33,10 +34,14 @@ When RustyMix appears in the rustyfiles catalog, you can also use **Settings →
 
 ## Set up your mix
 
-These instructions cover version 0.3.0. Earlier releases have fewer controls in **Apps** and **Settings**.
+The channel strips preview adds these controls to version 0.3.0.
 
 | Task | Where to find it |
 | --- | --- |
+| Select an output | Click the device in Game, Chat, Media or Aux. |
+| Tune audio | Click the profile on a strip to configure the processing bus, filters and preamp. |
+| Find headphone EQ | Open **Profiles → Online → Load AutoEq index**. |
+| Control a mic | Open **Microphone** for device controls, monitoring and the processed send. |
 | Group apps | In **Mixer**, drag an app into **Game**, **Chat**, **Media** or **Aux**. |
 | Adjust volume | Use a group slider to adjust several apps together. Each app keeps its own relative level. |
 | Balance game and voice | Drag **ChatMix** toward the side you want to hear more clearly. Center it to restore both groups to their set levels. |
