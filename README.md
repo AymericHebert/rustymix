@@ -17,9 +17,12 @@
 RustyMix is a standalone companion to [rustyfiles](https://github.com/gelenmedya/rustyfiles).
 By default each app keeps its current output. You can select a device for each playback group, adjust the Windows microphone and use ChatMix without installing a driver.
 
-**Channel strips preview** adds ten-band EQ, [AutoEq](https://github.com/jaakkopasanen/AutoEq) downloads and mic processing with RNNoise. The [Per-app EQ beta](docs/channel-strips.md#per-app-eq-beta-on-windows-11) lets Game, Chat, Media and Aux share one silent playback device on Windows 11. Preview the processed meters without a cable. The [optional RustyMix Microphone driver](driver/README.md) for Windows 11 x64 is under development and requires Microsoft signing before normal installation. Until then, use an installed virtual cable for the processed mic. See the [setup guide and hardware checklist](docs/channel-strips.md). Build this branch from source to try the preview.
+**Channel strips preview** adds:
 
+- **An EQ per group, with no driver.** Game, Chat, Media and Aux each have ten bands, [AutoEq](https://github.com/jaakkopasanen/AutoEq) headphone downloads, stereo width and smart volume on the headset you already use. Needs Windows 11. A flat group is left alone and adds no delay.
+- **Microphone noise cancellation** with RNNoise, a gate, a compressor and an EQ. Discord needs a virtual microphone to receive it: install the free [VB-CABLE](https://vb-audio.com/Cable/) once and click **Turn on noise cancellation**.
 
+See [how it works and its limits](docs/channel-strips.md). Build this branch from source to try the preview.
 
 ## Install
 
@@ -39,9 +42,9 @@ The channel strips preview adds these controls to version 0.3.0.
 | Task | Where to find it |
 | --- | --- |
 | Select an output | Click the device in Game, Chat, Media or Aux. |
-| Tune audio | Click the profile on a strip to configure the processing bus, filters and preamp. |
+| Tune audio | Click the profile on a strip and move a band. It applies at once. |
 | Find headphone EQ | Open **Profiles → Online → Load AutoEq index**. |
-| Control a mic | Open **Microphone** for device controls, monitoring and the processed send. |
+| Control a mic | Open **Microphone** and click **Turn on noise cancellation**. |
 | Group apps | In **Mixer**, drag an app into **Game**, **Chat**, **Media** or **Aux**. |
 | Adjust volume | Use a group slider to adjust several apps together. Each app keeps its own relative level. |
 | Balance game and voice | Drag **ChatMix** toward the side you want to hear more clearly. Center it to restore both groups to their set levels. |

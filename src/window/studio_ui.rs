@@ -722,19 +722,20 @@ impl MixerWindow {
             .when(send.is_empty(), |el| {
                 let row = tile(p).p_4().flex().items_center().gap_4();
                 el.child(if feed.is_some() {
-                    row.child(div().flex_1().text_sm().child("Clean up your microphone for Discord and other apps."))
+                    row.child(div().flex_1().min_w_0().text_sm().child("Clean up your microphone for Discord and other apps."))
                         .child(button("mic-cable", "Turn on noise cancellation", true, p, cx, |t| {
                             let devices = t.shared.lock().devices.clone();
                             t.change(|c| c.studio.send_mic_to_cable(&devices));
                         }))
                 } else {
-                    row.child(div().flex_1().text_sm().child(
+                    row.child(div().flex_1().min_w_0().text_sm().child(
                         "Discord needs a virtual microphone to receive the cleaned-up sound. VB-CABLE is a free one: \
                          run its setup as administrator, restart Windows and come back here.",
                     ))
                     .child(
                         div()
                             .id("get-cable")
+                            .flex_none()
                             .px_2()
                             .py_1p5()
                             .rounded(px(6.))

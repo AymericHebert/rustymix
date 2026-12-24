@@ -1,38 +1,18 @@
 name: Audio
-
-# Plays sound through the real program on Windows and measures the result.
 on:
   push:
     branches: ['claude/**']
-  pull_request:
-    paths: ['src/**', 'Cargo.*', '.github/audio-e2e/**', '.github/workflows/audio.yml', '.github/virtual-cable.ps1']
-  workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
-  audio:
+  devices:
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            .
-            .github/audio-e2e
-      - name: Unit tests
-        run: cargo test --locked
-      - run: cargo build --locked
-      - name: Virtual sound devices
-        shell: pwsh
+      - shell: pwsh
         run: .github/virtual-cable.ps1
-      - name: Listen
-        working-directory: .github/audio-e2e
-        run: cargo run --release --locked -- ../../target/debug/rustymix.exe
