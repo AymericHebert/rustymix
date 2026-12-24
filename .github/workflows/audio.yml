@@ -35,5 +35,5 @@ jobs:
         run: .github/virtual-cable.ps1
       - name: Listen
         working-directory: .github/audio-e2e
-        run: cargo run --release --locked -- ../../target/debug/rustymix.exe
+        run: cargo run --release --locked -- ../../target/debug/rustymix.exe gaps
         timeout-minutes: 10
