@@ -9,7 +9,8 @@ use std::{
 };
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
-use windows::core::{HSTRING, Result};
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::core::{HSTRING, Owned, Result};
 
 struct Control {
     strip: Strip,
@@ -97,7 +98,12 @@ fn stream(patch: &Patch, mic: bool, params: &Mutex<Control>) -> Result<()> {
             )?;
             Ok(client)
         };
-        let input = open(&patch.from, if mic { 0 } else { AUDCLNT_STREAMFLAGS_LOOPBACK })?;
+        // Declare the event first so it outlives the capture client, including on error.
+        let event = if mic { Some(Owned::new(CreateEventW(None, false, false, None)?)) } else { None };
+        let input = open(&patch.from, if mic { AUDCLNT_STREAMFLAGS_EVENTCALLBACK } else { AUDCLNT_STREAMFLAGS_LOOPBACK })?;
+        if let Some(handle) = &event {
+            input.SetEventHandle(**handle)?;
+        }
         let output = open(&patch.to, 0)?;
         let capture: IAudioCaptureClient = input.GetService()?;
         let render: IAudioRenderClient = output.GetService()?;
@@ -153,7 +159,16 @@ fn stream(patch: &Patch, mic: bool, params: &Mutex<Control>) -> Result<()> {
                 }
                 render.ReleaseBuffer(count, 0)?;
             }
-            std::thread::sleep(Duration::from_millis(3));
+            if let Some(handle) = &event
+                && queue.is_empty()
+            {
+                // Also wake on timeout to handle disconnects and stop requests.
+                if WaitForSingleObject(**handle, 25) == windows::Win32::Foundation::WAIT_FAILED {
+                    return Err(windows::core::Error::from_thread());
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(3));
+            }
         }
         let _ = input.Stop();
         let _ = output.Stop();

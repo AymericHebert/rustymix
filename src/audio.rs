@@ -6,15 +6,15 @@ mod policy;
 use crate::studio::{DEFAULT, Device, MIC};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
-use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Devices::FunctionDiscovery::{PKEY_Device_FriendlyName, PKEY_DeviceInterface_FriendlyName};
 use windows::Win32::Media::Audio::{eCapture, eConsole};
 use windows::Win32::System::Com::{
     STGM_READ,
-    StructuredStorage::{PropVariantClear, PropVariantToStringAlloc},
+    StructuredStorage::{PropVariantClear, PropVariantToStringAlloc, PropVariantToUInt32},
 };
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 
-use windows::Win32::Foundation::{CloseHandle, S_OK};
+use windows::Win32::Foundation::{CloseHandle, PROPERTYKEY, S_OK};
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
     AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE_ACTIVE, IAudioSessionControl, IAudioSessionControl2,
@@ -112,8 +112,11 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
 
         let studio = &config.studio;
         let input = &studio.strips[MIC].source;
-        if endpoints.iter().any(|d| d.input && &d.id == input) {
-            if hardware(&devices, shared, input).is_err() {
+        if endpoints.iter().any(|d| d.input && !d.native && &d.id == input) {
+            // With a software send the strip uses the DSP meter, not the hardware meter.
+            let meter = studio.strips[MIC].output.is_empty();
+            if (meter || rescan || shared.lock().mic_request.is_some()) && hardware(&devices, shared, input, meter).is_err()
+            {
                 shared.lock().hardware = None
             }
         } else {
@@ -133,7 +136,10 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
             if i < MIC && !strip.output.is_empty() {
                 if studio.strips[..MIC].iter().any(|s| s.source == strip.output) {
                     status[i] = "Output reserved as effects bus".into();
-                } else if strip.output == DEFAULT || endpoints.iter().any(|d| !d.input && d.id == strip.output) {
+                } else if endpoints
+                    .iter()
+                    .any(|d| !d.native && !d.input && (d.id == strip.output || (strip.output == DEFAULT && d.default)))
+                {
                     targets[i] = strip.output.clone();
                 } else {
                     status[i] = "Output disconnected".into()
@@ -326,6 +332,23 @@ fn program_name(pid: u32) -> Option<AppKey> {
     }
 }
 
+// Mirrors PKEY_RustyMixRole in RustyMixMic.inx. Never select a microphone
+// destination by matching a substring of the user-editable endpoint name.
+const MIC_ROLE: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xbb063b64_a913_418a_9b5b_e783184d48a9), pid: 1 };
+
+fn recording_active(device: &windows::Win32::Media::Audio::IMMDevice) -> windows::core::Result<bool> {
+    unsafe {
+        let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
+        let list = manager.GetSessionEnumerator()?;
+        for j in 0..list.GetCount()? {
+            if list.GetSession(j)?.GetState()? == AudioSessionStateActive {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn enumerate(devices: &IMMDeviceEnumerator) -> windows::core::Result<Vec<Device>> {
     let mut result = Vec::new();
     unsafe {
@@ -340,16 +363,30 @@ fn enumerate(devices: &IMMDeviceEnumerator) -> windows::core::Result<Vec<Device>
                 let Ok(device) = list.Item(i) else { continue };
                 let Ok(ptr) = device.GetId() else { continue };
                 let id = take_string(ptr);
-                let name = device
-                    .OpenPropertyStore(STGM_READ)
-                    .and_then(|s| s.GetValue(&PKEY_Device_FriendlyName))
-                    .and_then(|mut v| {
-                        let name = PropVariantToStringAlloc(&v).map(|p| take_string(p));
-                        let _ = PropVariantClear(&mut v);
-                        name
-                    })
-                    .unwrap_or_else(|_| id.clone());
-                result.push(Device { input: flow == eCapture, default: id == default, id, name });
+                let input = flow == eCapture;
+                let Ok(store) = device.OpenPropertyStore(STGM_READ) else { continue };
+                let string = |key: &PROPERTYKEY| {
+                    let mut v = store.GetValue(key).ok()?;
+                    let value = PropVariantToStringAlloc(&v).map(|p| take_string(p));
+                    let _ = PropVariantClear(&mut v);
+                    value.ok()
+                };
+                let name = string(&PKEY_Device_FriendlyName).unwrap_or_else(|| id.clone());
+                let role = store.GetValue(&MIC_ROLE).ok().and_then(|mut v| {
+                    let value = PropVariantToUInt32(&v);
+                    let _ = PropVariantClear(&mut v);
+                    value.ok()
+                });
+                let native = match role {
+                    Some(1) => input,
+                    Some(2) => !input,
+                    _ => matches!(
+                        string(&PKEY_DeviceInterface_FriendlyName).as_deref(),
+                        Some("RustyMix Microphone" | "RustyMix Mic Feed")
+                    ),
+                };
+                let listening = if input && native { recording_active(&device).ok() } else { None };
+                result.push(Device { input, default: id == default, id, name, native, listening });
             }
         }
     }
@@ -358,7 +395,7 @@ fn enumerate(devices: &IMMDeviceEnumerator) -> windows::core::Result<Vec<Device>
 
 // Read the selected endpoint, but write only in response to an explicit device control.
 // In particular, loading a saved configuration must never unmute a microphone.
-fn hardware(devices: &IMMDeviceEnumerator, shared: &Shared, id: &str) -> windows::core::Result<()> {
+fn hardware(devices: &IMMDeviceEnumerator, shared: &Shared, id: &str, meter: bool) -> windows::core::Result<()> {
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     let command = shared.lock().mic_request.take();
     if id.is_empty() {
@@ -378,8 +415,54 @@ fn hardware(devices: &IMMDeviceEnumerator, shared: &Shared, id: &str) -> windows
         }
         let value = volume.GetMasterVolumeLevelScalar()?;
         let muted = volume.GetMute()?.as_bool();
-        let peak = device.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).and_then(|m| m.GetPeakValue()).unwrap_or(0.);
+        let peak = if meter {
+            device.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).and_then(|m| m.GetPeakValue()).unwrap_or(0.)
+        } else {
+            0.
+        };
         shared.lock().hardware = Some((id.to_string(), value, muted, peak));
     }
     Ok(())
+}
+
+/// Run on a Windows lab host with the signed adapter installed and other clients closed.
+/// Opens only the virtual capture endpoint. Neither records samples nor touches a physical mic.
+#[test]
+#[ignore = "requires the signed RustyMix virtual microphone on an idle Windows host"]
+fn virtual_mic_session_lifecycle() -> windows::core::Result<()> {
+    use windows::Win32::Media::Audio::{AUDCLNT_SHAREMODE_SHARED, IAudioClient};
+    use windows::Win32::System::WinRT::RoUninitialize;
+    unsafe {
+        RoInitialize(RO_INIT_MULTITHREADED)?;
+        struct Apartment;
+        impl Drop for Apartment {
+            fn drop(&mut self) {
+                unsafe { RoUninitialize() };
+            }
+        }
+        let _guard = Apartment;
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let endpoints = enumerate(&devices)?;
+        let (mic, _) = crate::studio::mic_pair(&endpoints).expect("missing or ambiguous adapter");
+        assert_eq!(mic.listening, Some(false), "close all other recording applications");
+        let device = devices.GetDevice(&windows::core::HSTRING::from(&mic.id))?;
+        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+        let format = client.GetMixFormat()?;
+        let result = client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 400000, 0, format, None);
+        CoTaskMemFree(Some(format.cast()));
+        result?;
+        let wait_for_session = |active| -> windows::core::Result<()> {
+            for _ in 0..40 {
+                if recording_active(&device)? == active {
+                    return Ok(());
+                }
+                std::thread::sleep(TICK);
+            }
+            panic!("expected recording session active = {active}");
+        };
+        client.Start()?;
+        wait_for_session(true)?;
+        client.Stop()?;
+        wait_for_session(false)
+    }
 }

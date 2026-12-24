@@ -1,5 +1,5 @@
 use super::*;
-use crate::studio::{DEFAULT, Equalizer, Filter, MIC, NAMES, Studio};
+use crate::studio::{DEFAULT, Equalizer, Filter, MIC, NAMES, Studio, VIRTUAL_MIC, mic_pair};
 use crate::{dsp::Coeff, profiles};
 
 pub(super) struct StudioUi {
@@ -206,7 +206,9 @@ impl MixerWindow {
     pub(super) fn device_button(&self, i: usize, source: bool, f: &Frame, p: &Palette, cx: &Context<Self>) -> AnyElement {
         let strip = &f.config.studio.strips[i];
         let id = if source { &strip.source } else { &strip.output };
-        let name = if id == DEFAULT {
+        let name = if id == VIRTUAL_MIC {
+            "RustyMix Microphone"
+        } else if id == DEFAULT {
             "Windows default"
         } else if id.is_empty() {
             match (i == MIC, source) {
@@ -245,11 +247,11 @@ impl MixerWindow {
         let input = i == MIC && source;
         let (title, hint) = match (i == MIC, source) {
             (true, true) => {
-                ("Microphone input", "Choose a physical mic. Capture starts only during a test or when sending to a cable.")
+                ("Microphone input", "Choose your physical microphone. Processing starts during a test or an active send.")
             }
             (true, false) => (
                 "Processed mic output",
-                "Choose the playback end of a dedicated virtual cable. Select its recording end in Discord or OBS. Avoid speakers and feedback.",
+                "Select RustyMix Microphone or the playback end of a dedicated virtual cable. Never select speakers.",
             ),
             (false, true) => (
                 "Effects bus",
@@ -267,8 +269,11 @@ impl MixerWindow {
         if !source && i != MIC {
             choices.push((DEFAULT.into(), "Windows default".into()))
         }
+        if i == MIC && !source && mic_pair(&f.devices).is_ok() {
+            choices.push((VIRTUAL_MIC.into(), "RustyMix Microphone · for Discord and OBS".into()))
+        }
         for d in &f.devices {
-            if d.input != input || (!input && (source || i == MIC) && d.default) {
+            if d.native || d.input != input || (!input && (source || i == MIC) && d.default) {
                 continue;
             }
             choices.push((d.id.clone(), d.name.clone()))
@@ -286,7 +291,14 @@ impl MixerWindow {
                 button(format!("endpoint-{j}"), name, id == *current, p, cx, move |t| {
                     t.change(|c| {
                         let strip = &mut c.studio.strips[i];
-                        if source { strip.source = id.clone() } else { strip.output = id.clone() }
+                        if source {
+                            strip.source = id.clone()
+                        } else {
+                            strip.output = id.clone()
+                        }
+                        if i == MIC && !source && id != VIRTUAL_MIC {
+                            c.studio.voice.always_stream = false;
+                        }
                     });
                     if i == MIC {
                         t.shared.lock().monitor_until = None
@@ -654,6 +666,22 @@ impl MixerWindow {
 
     pub(super) fn mic_page(&self, f: &Frame, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let voice = &f.config.studio.voice;
+        let send = &f.config.studio.strips[MIC].output;
+        let native = send == VIRTUAL_MIC;
+        let driver = mic_pair(&f.devices);
+        let hint = if native {
+            match driver {
+                Ok((capture, _)) => format!("Discord → Voice & Video → Input Device → {}", capture.name),
+                Err(reason) => format!("{reason}. Send paused. Check the driver or choose a virtual cable."),
+            }
+        } else if !send.is_empty() {
+            "Select the cable’s recording end as your Discord input. Keep this output dedicated to the mic.".into()
+        } else {
+            match driver {
+                Ok(_) => "Choose RustyMix Microphone under Send to, then select it in Discord.".into(),
+                Err(reason) => format!("{reason}. Use a separate virtual cable for processed audio in Discord."),
+            }
+        };
         let tint = accent(MIC, p);
         v_flex()
             .gap_3()
@@ -678,7 +706,9 @@ impl MixerWindow {
                             .child(div().flex_1().child(
                                 Slider::new(&self.studio.hardware).accessibility_label("Windows microphone level").bg(tint),
                             ))
-                            .child(div().w(px(100.)).child(bar(p.track(), tint, peak.sqrt(), px(6.))))
+                            .when(send.is_empty(), |row| {
+                                row.child(div().w(px(100.)).child(bar(p.track(), tint, peak.sqrt(), px(6.))))
+                            })
                             .child(button(
                                 "device-mute",
                                 if muted { "Unmute device" } else { "Mute device" },
@@ -706,11 +736,19 @@ impl MixerWindow {
                             .child("Send to")
                             .child(div().flex_1().child(self.device_button(MIC, false, f, p, cx))),
                     )
-                    .child(
-                        div().text_sm().text_color(p.text_secondary).child(
-                            "Send to the playback side of a virtual cable. Select its recording side in your chat app.",
-                        ),
-                    )
+                    .child(div().text_sm().text_color(p.text_secondary).child(hint))
+                    .when(native && driver.is_ok(), |el| {
+                        el.child(
+                            h_flex()
+                                .gap_3()
+                                .child(toggle("Always stream", voice.always_stream, cx, |s, on| s.voice.always_stream = on))
+                                .child(div().text_xs().text_color(p.text_secondary).child(if voice.always_stream {
+                                    "Mic stays active even without listeners, including in the tray."
+                                } else {
+                                    "Processing sleeps until an app opens the virtual mic."
+                                })),
+                        )
+                    })
                     .child(h_flex().gap_4().child(self.param(1, f, tint)).child(self.param(11, f, tint)).child(button(
                         "test-mic",
                         if f.monitor { "Stop test" } else { "Test for 10s" },
