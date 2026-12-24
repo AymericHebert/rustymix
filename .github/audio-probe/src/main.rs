@@ -48,8 +48,9 @@ unsafe fn endpoint(d: &IMMDevice, flags: u32) -> Result<IAudioClient> { unsafe {
 } }
 /// RMS of the last part of a short capture.
 unsafe fn rms(c: &IAudioClient) -> Result<f64> { unsafe {
+    // Never stopped: a process-loopback client delivers nothing after Stop, Reset, Start.
     let cap: IAudioCaptureClient = c.GetService()?;
-    c.Start()?;
+    let _ = c.Start();
     let mut v = Vec::new();
     let t = Instant::now();
     while t.elapsed() < Duration::from_millis(900) {
@@ -63,9 +64,8 @@ unsafe fn rms(c: &IAudioClient) -> Result<f64> { unsafe {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    c.Stop()?;
-    c.Reset()?;
-    let v = &v[v.len() / 3..];
+    if v.is_empty() { println!("  (no packets)") }
+    let v = &v[v.len() * 2 / 3..];
     Ok((v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt())
 } }
 unsafe fn tone() -> Result<()> { unsafe {
@@ -134,16 +134,30 @@ fn main() -> Result<()> { unsafe {
         show("channels 0")?;
         v.SetMasterVolume(0.5, null)?; show("channels 0, session 0.5")?;
         println!("session volume still reads {}", v.GetMasterVolume()?);
-        // does it outlive the app? (session volume does)
-        std::thread::sleep(Duration::from_secs(2));
-        kid.kill().unwrap(); kid.wait().unwrap();
-        std::thread::sleep(Duration::from_secs(3));
-        kid = child();
-        let s = session(&d, kid.id())?;
-        let c: IChannelAudioVolume = s.cast()?;
-        println!("after app restart: channel {}  session {}", c.GetChannelVolume(0)?, s.cast::<ISimpleAudioVolume>()?.GetMasterVolume()?);
-        std::thread::sleep(Duration::from_millis(300));
-        println!("after app restart: audible {:.6}", rms(&out)?);
+        for i in 0..n { c.SetChannelVolume(i, 1., null)? }
+        v.SetMasterVolume(1.0, null)?; show("all restored")?;
+        // Does the silence outlive the app, and can a kept reference lift it once the app is gone?
+        for lift in [false, true] {
+            let s = session(&d, kid.id())?;
+            let (c, v): (IChannelAudioVolume, ISimpleAudioVolume) = (s.cast()?, s.cast()?);
+            for i in 0..2 { c.SetChannelVolume(i, 0., null)? }
+            v.SetMasterVolume(0.4, null)?;
+            std::thread::sleep(Duration::from_secs(1));
+            kid.kill().unwrap(); kid.wait().unwrap();
+            std::thread::sleep(Duration::from_secs(1));
+            println!("app gone, state {:?}", s.GetState());
+            if lift {
+                println!("lifting: {:?} {:?} {:?}", c.SetChannelVolume(0, 1., null), c.SetChannelVolume(1, 1., null), v.SetMasterVolume(1., null));
+            }
+            drop((c, v, s));
+            std::thread::sleep(Duration::from_secs(1));
+            kid = child();
+            let s = session(&d, kid.id())?;
+            let c: IChannelAudioVolume = s.cast()?;
+            println!("lift {lift}: after app restart channel {} session {} audible {:.6}", c.GetChannelVolume(0)?,
+                s.cast::<ISimpleAudioVolume>()?.GetMasterVolume()?, rms(&out)?);
+            for i in 0..2 { c.SetChannelVolume(i, 1., null)? }
+        }
     }
     kid.kill().unwrap();
     Ok(())
