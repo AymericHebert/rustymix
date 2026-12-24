@@ -10,7 +10,6 @@ use std::{
 };
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
-use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::{AvSetMmThreadCharacteristicsW, CreateEventW, WaitForSingleObject};
 use windows::core::{HSTRING, Owned, Result, w};
 
@@ -188,10 +187,6 @@ fn stream(patch: &Patch, mic: bool, params: &Mutex<Control>, pid: Option<u32>) -
         // The least sound waiting in the device this second. What is always there is only delay.
         let mut spare = usize::MAX;
         let mut checked = Instant::now();
-        // How old the sound is when Windows hands it over, in ms: least and most this second.
-        let mut age = (f64::MAX, 0f64);
-        let mut tick = 0;
-        QueryPerformanceFrequency(&mut tick)?;
         let mut audible = false;
         input.Start()?;
         let mut peak = 0f32;
@@ -220,11 +215,8 @@ fn stream(patch: &Patch, mic: bool, params: &Mutex<Control>, pid: Option<u32>) -
                     break;
                 }
                 let mut data = std::ptr::null_mut();
-                let (mut frames, mut flags, mut at, mut now) = (0, 0, 0, 0);
-                capture.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut at))?;
-                QueryPerformanceCounter(&mut now)?;
-                let old = now as f64 * 1000. / tick as f64 - at as f64 / 10_000.;
-                age = (age.0.min(old), age.1.max(old));
+                let (mut frames, mut flags) = (0, 0);
+                capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
                 let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null();
                 let sample = |j: usize| if silent { 0. } else { data.cast::<f32>().add(j).read_unaligned() };
                 let count = frames as usize * 2;
@@ -280,7 +272,6 @@ fn stream(patch: &Patch, mic: bool, params: &Mutex<Control>, pid: Option<u32>) -
                 if !queue.is_empty() {
                     let waiting = if running { output.GetCurrentPadding()? } else { 0 };
                     if waiting == 0 {
-                        log::debug!("bridge: starts, {} frames queued", queue.len() / 2);
                         // Starting, or ran dry.
                         for _ in 0..PRIME {
                             queue.push_front(0.);
@@ -290,8 +281,6 @@ fn stream(patch: &Patch, mic: bool, params: &Mutex<Control>, pid: Option<u32>) -
                     }
                     spare = spare.min(waiting as usize);
                     if checked.elapsed() > Duration::from_secs(1) {
-                        log::debug!("bridge: {spare} frames always waiting, {} queued, sound {:.1} to {:.1} ms old", queue.len() / 2, age.0, age.1);
-                        age = (f64::MAX, 0.);
                         if spare != usize::MAX && spare > PRIME / 2 {
                             let cut = (spare - PRIME / 4).min(queue.len() / 4);
                             splice(&mut queue, cut);

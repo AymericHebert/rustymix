@@ -29,7 +29,7 @@ Windows remembers the lowered level for an app. RustyMix puts it back when the E
 
 - **Sharing or recording a single app's sound**, such as an app window in Discord or OBS *Application Audio Capture*, picks up the lowered app, so viewers hear nothing. Capture the whole screen or desktop audio, set that group flat, or use a bus (below).
 - The copy is stereo. For virtual surround, keep the group flat or let the game render it.
-- Processing adds about 50 ms (51 ms measured with virtual devices). Keep a group flat when timing matters more than its sound.
+- Processing adds 50 to 70 ms, usually 51 (measured with virtual devices; it varies from one start to the next). Keep a group flat when timing matters more than its sound.
 - One program is one stream: browser tabs cannot be split. System sounds, exclusive-mode and protected streams, and a launcher whose child also plays sound are left alone. Up to eight apps are processed at a time.
 
 ### Optional: a bus
