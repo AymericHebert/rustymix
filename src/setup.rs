@@ -342,7 +342,7 @@ fn put_on(guid: &str, slot: u32) -> Done {
         }
         match &before {
             Err(_) => note.set_u32(ADDED_MODES, 1),
-            Ok(before) => note.set_multi_string(ORIGINAL_MODES, before),
+            Ok(before) => note.set_multi_string(ORIGINAL_MODES.to_string(), before),
         }
         .say("noting the modes")?;
         effects.set_multi_string(modes, &now).say("adding the engine's modes")?;
