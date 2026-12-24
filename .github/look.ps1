@@ -15,10 +15,10 @@ $env:RUST_LOG = 'rustymix=info'
 New-Item -ItemType Directory -Force $env:RUSTYMIX_CONFIG_DIR | Out-Null
 # (the two cables stand for a headset and a microphone; the app itself only offers real ones)
 function Id($flow, $name) {
-  Get-PnpDevice -Class AudioEndpoint | Where-Object { $_.FriendlyName -like $name -and $_.InstanceId -like "*{0.0.$flow.*" } |
+  Get-PnpDevice -Class AudioEndpoint | Where-Object { $_.FriendlyName -like $name -and $_.FriendlyName -notlike '*16*' -and $_.InstanceId -like "*{0.0.$flow.*" } |
     ForEach-Object { ($_.InstanceId -split '\\')[-1].ToLower() } | Select-Object -First 1
 }
-$headset = Id 0 'CABLE Input*'; $mic = Id 1 'Hi-Fi*'; "$headset $mic"
+$headset = Id 0 '*(VB-Audio Virtual Cable)'; $mic = Id 1 'Hi-Fi*'; "$headset $mic"
 $config = @{ studio = @{ headset = @{ output = $headset }; strips = @(@{}, @{}, @{}, @{}, @{ source = $mic }) } }
 $config | ConvertTo-Json -Depth 9 | Set-Content "$env:RUSTYMIX_CONFIG_DIR\config.json"
 $app = Start-Process target\debug\rustymix.exe -PassThru -RedirectStandardError look\log.txt
