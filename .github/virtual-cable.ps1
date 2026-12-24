@@ -20,10 +20,14 @@ function Get-Driver($url, $name) {
 }
 function Install-Driver($exe, $arguments) {
   $setup = Start-Process $exe -ArgumentList $arguments -PassThru
-  if ($setup.WaitForExit(60000)) { Write-Host "$(Split-Path -Leaf $exe) exit code $($setup.ExitCode)"; return }
-  Write-Host "$(Split-Path -Leaf $exe) is waiting for someone:"
-  Get-Process | Where-Object MainWindowTitle | Format-Table ProcessName, MainWindowTitle
-  $setup.Kill($true)
+  $shell = New-Object -ComObject WScript.Shell
+  for ($i = 0; $i -lt 30 -and !$setup.WaitForExit(2000); $i++) {
+    # "Would you like to install this device software?" has nobody to answer it on this throwaway machine.
+    $prompt = Get-Process rundll32 -ErrorAction SilentlyContinue | Where-Object MainWindowTitle -eq 'Windows Security'
+    if ($prompt -and $shell.AppActivate($prompt[0].Id)) { Start-Sleep -Milliseconds 300; $shell.SendKeys('%i') }
+  }
+  if ($setup.HasExited) { Write-Host "$(Split-Path -Leaf $exe) exit code $($setup.ExitCode)" }
+  else { Write-Host "$(Split-Path -Leaf $exe) did not finish"; $setup.Kill($true) }
 }
 # Two cables, so that a microphone can come in on one and leave on the other. Only that check needs the first; the last one
 # installed becomes the default output.
