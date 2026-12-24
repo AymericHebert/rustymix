@@ -1,6 +1,6 @@
-//! Per-app loopback is opt-in. In preview we only measure the processed
-//! packets. In live mode keep the renderer silent until Windows actually
-//! shows the app playing on the chosen bus, even if routing reported success.
+//! One capture, one DSP state and one output per playing process. Without a bus the copy replaces the app on the device
+//! it already plays on, and `Report::veil` names the processes to hide. With a bus keep the renderer silent until Windows
+//! actually shows the app playing there, even if routing reported success.
 use super::{Session, bridge::Bridge, loopback, program_name};
 use crate::{
     model::{Balance, Config},
@@ -8,11 +8,24 @@ use crate::{
     studio::{MIC, Patch},
 };
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 use windows::Win32::Media::Audio::AudioSessionStateActive;
+
+/// A paused app keeps its processing this long, so that it resumes already processed.
+const LINGER: Duration = Duration::from_secs(30);
+/// How long after a stream fails (a device changing its format, say) to try again.
+const RETRY: Duration = Duration::from_secs(3);
+
+struct Active {
+    key: String,
+    strip: usize,
+    bridge: Bridge,
+    since: Instant,
+}
 
 #[derive(Default)]
 pub struct Apps {
-    active: HashMap<u32, (String, usize, Bridge)>,
+    active: HashMap<u32, Active>,
     parents: HashMap<u32, u32>,
 }
 #[derive(Default)]
@@ -20,6 +33,8 @@ pub struct Report {
     pub decisions: Decisions,
     pub rows: [Vec<crate::shared::StreamRow>; MIC],
     pub live: [usize; MIC],
+    /// Processes whose own sound is to be hidden: their processed copy is playing.
+    pub veil: HashSet<u32>,
 }
 impl Apps {
     pub fn update(
@@ -42,13 +57,15 @@ impl Apps {
         let mut owners = Vec::new();
         let mut muted = HashSet::new();
         for s in sessions.values() {
-            if s.pid == 0 || unsafe { s.control.GetState() }.ok() != Some(AudioSessionStateActive) {
+            let active = unsafe { s.control.GetState() }.ok() == Some(AudioSessionStateActive);
+            let lingers = self.active.contains_key(&s.pid) && s.played.is_some_and(|t| t.elapsed() < LINGER);
+            if s.pid == 0 || !(active || lingers) {
                 continue;
             }
             if !unsafe { s.volume.GetMute() }.is_ok_and(|v| !v.as_bool()) {
                 muted.insert(s.pid);
             }
-            owners.push(Owner { pid: s.pid, key: s.key.clone(), endpoint: s.endpoint.clone(), unique: s.unique });
+            owners.push(Owner { pid: s.pid, key: s.key.clone(), endpoint: s.endpoint.clone(), unique: s.unique, active });
         }
         // Stable admission order. Keep the opt-in experiment bounded even on a
         // machine with many active audio clients.
@@ -61,6 +78,12 @@ impl Apps {
             let key = &owner.key;
             let i = config.category_of(key).index();
             let Some(patch) = &patches[i] else { continue };
+            // Without a bus the copy plays where the app does.
+            let patch = if patch.from.is_empty() {
+                &Patch { from: String::new(), to: owner.endpoint.clone() }
+            } else {
+                patch
+            };
             if !seen.insert(pid) {
                 continue;
             }
@@ -81,15 +104,23 @@ impl Apps {
                 }
                 Ok(path) => {
                     keep.insert(pid);
-                    if self.active.get(&pid).is_some_and(|(old, j, b)| old != key || *j != i || b.patch != *patch) {
+                    if self.active.get(&pid).is_some_and(|a| {
+                        a.key != *key
+                            || a.strip != i
+                            || a.bridge.patch != *patch
+                            || (a.since.elapsed() > RETRY && a.bridge.failed() && !a.bridge.hopeless())
+                    }) {
                         self.active.remove(&pid);
                     }
-                    let (_, _, bridge) = self.active.entry(pid).or_insert_with(|| {
-                        (key.clone(), i, Bridge::for_app(i, patch.clone(), &config.studio.strips[i], pid))
+                    let Active { bridge, .. } = self.active.entry(pid).or_insert_with(|| Active {
+                        key: key.clone(),
+                        strip: i,
+                        bridge: Bridge::for_app(i, patch.clone(), &config.studio.strips[i], pid),
+                        since: Instant::now(),
                     });
                     let silent = muted.contains(&pid) || config.session_level(key, balance) <= 0.;
                     let (ready, peak, error) = bridge.app_update(&config.studio.strips[i]);
-                    let route = if error.is_some() || path == Path::Preview {
+                    let route = if error.is_some() || path == Path::Insert {
                         Route::Direct
                     } else if ready {
                         Route::Bus
@@ -98,14 +129,16 @@ impl Apps {
                     };
                     report.decisions.report(key, route);
                     row.peak = peak;
-                    if ready && path == Path::Live && error.is_none() {
+                    if ready && path == Path::Insert && error.is_none() {
+                        report.veil.insert(pid);
+                        report.live[i] += 1;
+                        row.state = if silent { "Muted" } else { "Live EQ" }.into();
+                    } else if ready && path == Path::Live && error.is_none() {
                         pending.push((i, report.rows[i].len(), silent));
                     } else {
                         row.state = error.unwrap_or_else(|| {
                             if !ready {
                                 "Starting"
-                            } else if path == Path::Preview {
-                                "Meter only"
                             } else {
                                 "Waiting for bus"
                             }
@@ -134,8 +167,9 @@ impl Apps {
             }
             .into();
         }
-        for (pid, (_, _, worker)) in &self.active {
-            worker.forward(forward.contains(pid));
+        forward.extend(&report.veil);
+        for (pid, a) in &self.active {
+            a.bridge.forward(forward.contains(pid));
         }
         report
     }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::studio::{DEFAULT, Equalizer, Filter, MIC, NAMES, Studio, VIRTUAL_MIC, mic_pair};
+use crate::studio::{DEFAULT, Equalizer, Filter, MIC, NAMES, Studio, VIRTUAL_MIC, cable, cable_end, mic_pair};
 use crate::{dsp::Coeff, profiles};
 
 pub(super) struct StudioUi {
@@ -214,8 +214,7 @@ impl MixerWindow {
             match (i == MIC, source) {
                 (true, true) => "Select mic",
                 (true, false) => "Send off",
-                (false, true) if strip.per_app => "Off · meter only",
-                (false, true) => "No effects bus",
+                (false, true) => "Off",
                 _ => "App device",
             }
         } else {
@@ -252,15 +251,11 @@ impl MixerWindow {
             }
             (true, false) => (
                 "Processed mic output",
-                "Select RustyMix Microphone or the playback end of a dedicated virtual cable. Never select speakers.",
-            ),
-            (false, true) if f.config.studio.strips[i].per_app => (
-                "Per-app EQ bus",
-                "Use the same silent playback device on all Per-app EQ strips. Keep it separate from the mic send and the Windows default. Off runs meters only.",
+                "Select the playback end of a virtual cable, such as VB-CABLE. Never select speakers.",
             ),
             (false, true) => (
                 "Effects bus",
-                "Choose a dedicated, silent virtual playback device. Use a separate bus for each processed group.",
+                "The EQ works with this Off. A silent virtual playback device here keeps apps at full level for programs that capture one app's sound.",
             ),
             _ => (
                 "Playback device",
@@ -558,7 +553,7 @@ impl MixerWindow {
         } else if i == MIC {
             "Set up the mic send to hear effects".into()
         } else {
-            "Choose an effects bus and output to hear EQ".into()
+            "Flat · apps play directly".into()
         };
         v_flex()
             .gap_3()
@@ -667,42 +662,29 @@ impl MixerWindow {
                         el.child(button("mic-setup", "Microphone", false, p, cx, |t| t.page = Page::Microphone))
                     }),
             )
-            .when(i != MIC, |el| {
-                let details = if !strip.per_app {
-                    "Enable to share one silent bus across categories on Windows 11."
-                } else if strip.source.is_empty() {
-                    "Meter only · EQ runs on a copy. Select a silent bus and final output to hear it."
-                } else {
-                    "Live EQ starts after Windows moves the app to the bus. Use Default in the app."
-                };
+            .when(i != MIC && !(f.streams[i].is_empty() && strip.source.is_empty()), |el| {
                 el.child(
                     tile(p)
                         .p_3()
                         .flex()
                         .flex_col()
                         .gap_3()
-                        .child(
+                        .when(!strip.source.is_empty(), |panel| {
+                            panel.child(toggle("Share this bus with other strips", strip.per_app, cx, move |s, on| {
+                                s.strips[i].per_app = on
+                            }))
+                        })
+                        .children(f.streams[i].iter().map(|r| {
+                            let level = if r.peak > 0.0001 { 20. * r.peak.log10() } else { -80. };
+                            let db = if level <= -80. { "−∞ dB".to_owned() } else { format!("{level:.1} dB") };
                             h_flex()
                                 .gap_3()
-                                .child(toggle("Per-app EQ · beta", strip.per_app, cx, move |s, on| {
-                                    s.strips[i].per_app = on
-                                }))
-                                .child(div().flex_1().text_xs().text_color(p.text_secondary).child(details)),
-                        )
-                        .when(strip.per_app, |panel| {
-                            panel.children(f.streams[i].iter().map(|r| {
-                                let level = if r.peak > 0.0001 { 20. * r.peak.log10() } else { -80. };
-                                let db = if level <= -80. { "−∞ dB".to_owned() } else { format!("{level:.1} dB") };
-                                h_flex()
-                                    .gap_3()
-                                    .text_xs()
-                                    .child(div().w(px(148.)).truncate().child(crate::model::display_name(&r.key)))
-                                    .child(div().w(px(80.)).text_color(p.text_secondary).child(format!("PID {}", r.pid)))
-                                    .child(div().flex_1().child(bar(p.track(), tint, (level + 60.) / 60., px(6.))))
-                                    .child(div().w(px(68.)).text_color(p.text_secondary).child(db))
-                                    .child(div().w(px(218.)).truncate().child(r.state.clone()))
-                            }))
-                        }),
+                                .text_xs()
+                                .child(div().w(px(148.)).truncate().child(crate::model::display_name(&r.key)))
+                                .child(div().flex_1().child(bar(p.track(), tint, (level + 60.) / 60., px(6.))))
+                                .child(div().w(px(68.)).text_color(p.text_secondary).child(db))
+                                .child(div().w(px(218.)).truncate().child(r.state.clone()))
+                        })),
                 )
             })
     }
@@ -717,14 +699,15 @@ impl MixerWindow {
                 Ok((capture, _)) => format!("Discord → Voice & Video → Input Device → {}", capture.name),
                 Err(reason) => format!("{reason}. Send paused. Check the driver or choose a virtual cable."),
             }
+        } else if let Some(end) = cable_end(&f.devices, send) {
+            format!("In Discord: Settings → Voice & Video → Input Device → {}. Turn Discord's own noise suppression off.", end.name)
         } else if !send.is_empty() {
             "Select the cable’s recording end as your Discord input. Keep this output dedicated to the mic.".into()
         } else {
-            match driver {
-                Ok(_) => "Choose RustyMix Microphone under Send to, then select it in Discord.".into(),
-                Err(reason) => format!("{reason}. Use a separate virtual cable for processed audio in Discord."),
-            }
+            "Discord and other apps still use your microphone directly.".into()
         };
+        let feed = cable(&f.devices);
+        let cabled = cable_end(&f.devices, send).is_some();
         let tint = accent(MIC, p);
         v_flex()
             .gap_3()
@@ -736,6 +719,34 @@ impl MixerWindow {
                     .child(div().w(px(200.)).child(self.profile_button(MIC, f, p, cx)))
                     .child(toggle("Mute send", voice.muted, cx, |s, on| s.voice.muted = on)),
             )
+            .when(send.is_empty(), |el| {
+                let row = tile(p).p_4().flex().items_center().gap_4();
+                el.child(if feed.is_some() {
+                    row.child(div().flex_1().text_sm().child("Clean up your microphone for Discord and other apps."))
+                        .child(button("mic-cable", "Turn on noise cancellation", true, p, cx, |t| {
+                            let devices = t.shared.lock().devices.clone();
+                            t.change(|c| c.studio.send_mic_to_cable(&devices));
+                        }))
+                } else {
+                    row.child(div().flex_1().text_sm().child(
+                        "Discord needs a virtual microphone to receive the cleaned-up sound. VB-CABLE is a free one: \
+                         run its setup as administrator, restart Windows and come back here.",
+                    ))
+                    .child(
+                        div()
+                            .id("get-cable")
+                            .px_2()
+                            .py_1p5()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_xs()
+                            .bg(p.accent)
+                            .text_color(p.accent_text)
+                            .child("Get VB-CABLE")
+                            .on_click(cx.listener(|_, _, _, cx| cx.open_url("https://vb-audio.com/Cable/"))),
+                    )
+                })
+            })
             .when_some(
                 f.hardware.clone().filter(|h| h.0 == f.config.studio.strips[MIC].source),
                 |el, (id, level, muted, peak)| {
@@ -780,7 +791,7 @@ impl MixerWindow {
                             .child(div().flex_1().child(self.device_button(MIC, false, f, p, cx))),
                     )
                     .child(div().text_sm().text_color(p.text_secondary).child(hint))
-                    .when(native && driver.is_ok(), |el| {
+                    .when(cabled || native && driver.is_ok(), |el| {
                         el.child(
                             h_flex()
                                 .gap_3()
@@ -788,7 +799,7 @@ impl MixerWindow {
                                 .child(div().text_xs().text_color(p.text_secondary).child(if voice.always_stream {
                                     "Mic stays active even without listeners, including in the tray."
                                 } else {
-                                    "Processing sleeps until an app opens the virtual mic."
+                                    "Your microphone stays off until an app records from the virtual one."
                                 })),
                         )
                     })

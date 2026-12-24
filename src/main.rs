@@ -59,6 +59,14 @@ struct Tray(#[allow(dead_code)] tray_icon::TrayIcon);
 impl Global for Tray {}
 
 fn main() {
+    // The second, windowless copy that gives apps their sound back if the mixer is killed.
+    #[cfg(windows)]
+    if let [_, flag, pid] = std::env::args().collect::<Vec<_>>().as_slice()
+        && flag == "--guard"
+    {
+        return pid.parse().map(audio::veil::guard).unwrap_or_default();
+    }
+
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     let (tx, mut rx) = mpsc::unbounded::<Wake>();
@@ -82,6 +90,7 @@ fn main() {
 
     #[cfg(windows)]
     {
+        audio::veil::install(shared.clone());
         audio::spawn(shared.clone());
         headset::spawn(shared.clone());
     }

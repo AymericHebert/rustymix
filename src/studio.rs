@@ -44,13 +44,21 @@ pub struct Strip {
     pub output: String,
     // Dedicated silent playback endpoint for group loopback, or physical input for Mic.
     pub source: String,
-    /// Process-loopback beta. No bus means meter-only, never a second audible copy.
+    /// With a bus: share it with other strips, each app captured on its own.
     pub per_app: bool,
     pub eq: Equalizer,
     pub bypass: bool,
     pub width: f32,
     pub boost: f32,
     pub smart: bool,
+}
+
+impl Strip {
+    /// Whether this strip changes the sound at all. If not its apps are left alone, with nothing captured and no delay. Bypass
+    /// does not count, so comparing with and without the EQ does not switch the audio path.
+    pub fn shapes(&self) -> bool {
+        self.eq.preamp != 0. || self.eq.bands.iter().any(|b| b.db != 0.) || self.width != 0. || self.boost > 0. || self.smart
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -116,6 +124,24 @@ pub struct Device {
     pub default: bool,
     pub native: bool,
     pub listening: Option<bool>,
+    /// The hardware (or driver) this endpoint belongs to: both ends of a virtual cable share it.
+    pub adapter: String,
+}
+impl Device {
+    pub fn is_cable(&self) -> bool {
+        self.adapter.starts_with("VB-Audio") && !self.adapter.to_lowercase().contains("voicemeeter")
+    }
+}
+
+/// The recording end of the virtual cable whose playback end is `feed`, which is what Discord and the others listen to.
+pub fn cable_end<'a>(devices: &'a [Device], feed: &str) -> Option<&'a Device> {
+    let feed = devices.iter().find(|d| !d.input && d.id == feed && d.is_cable())?;
+    devices.iter().find(|d| d.input && d.adapter == feed.adapter)
+}
+
+/// An installed virtual cable: the end to play into. VB-CABLE has a second, 16-channel one, which is not it.
+pub fn cable(devices: &[Device]) -> Option<&Device> {
+    devices.iter().find(|d| !d.input && d.is_cable() && !d.name.contains("16 Ch") && cable_end(devices, &d.id).is_some())
 }
 
 // Require a unique pair. Do not guess when an adapter is partially installed or duplicated.
@@ -141,6 +167,20 @@ pub struct Patch {
 }
 
 impl Studio {
+    /// Everything Discord needs from here, in one step: the microphone in use now, cleaned up, into the virtual cable.
+    pub fn send_mic_to_cable(&mut self, devices: &[Device]) {
+        let Some(feed) = cable(devices) else { return };
+        let mic = &mut self.strips[MIC];
+        let physical = |d: &&Device| d.input && !d.native && !d.is_cable();
+        if !devices.iter().filter(physical).any(|d| d.id == mic.source) {
+            let found = devices.iter().filter(physical).max_by_key(|d| d.default);
+            mic.source = found.map(|d| d.id.clone()).unwrap_or_default();
+        }
+        mic.output = feed.id.clone();
+        self.voice.suppression = true;
+        self.voice.muted = false;
+    }
+
     pub fn patch(&self, i: usize, devices: &[Device], monitor: bool) -> Result<Option<Patch>, &'static str> {
         let strip = &self.strips[i];
         let mic = i == MIC;
@@ -174,6 +214,14 @@ impl Studio {
         } else {
             return Err("Output disconnected");
         };
+        // The physical microphone stays closed until something records from the cable.
+        if mic
+            && target != VIRTUAL_MIC
+            && !self.voice.always_stream
+            && cable_end(devices, &to.id).is_some_and(|d| d.listening == Some(false))
+        {
+            return Err("Waiting for a recording app");
+        }
         let buses = &self.strips[..MIC];
         if buses.iter().any(|b| b.source == to.id) {
             return Err("Output is already an effects bus");
@@ -188,7 +236,7 @@ impl Studio {
             return Err("Choose a separate cable for the mic");
         }
         if mic && !monitor && to.default {
-            return Err("Use a dedicated cable for mic output");
+            return Err("The cable is your Windows default output. Set that back to your headset");
         }
         Ok(Some(Patch { from: from.id.clone(), to: to.id.clone() }))
     }
@@ -221,6 +269,53 @@ mod tests {
         assert!(s.patch(MIC, &d, true).unwrap().is_some());
         s.voice.muted = true;
         assert_eq!(s.patch(MIC, &d, true), Ok(None));
+    }
+
+    #[test]
+    fn one_step_mic_setup_pairs_the_cable_and_sleeps_until_heard() {
+        let cable_name = "VB-Audio Virtual Cable";
+        let dev = |id: &str, name: &str, adapter: &str, input, default| Device {
+            id: id.into(),
+            name: name.into(),
+            adapter: adapter.into(),
+            input,
+            default,
+            ..Default::default()
+        };
+        let mut d = vec![
+            dev("headset", "Headphones", "Arctis 7+", false, true),
+            dev("wide", "CABLE In 16 Ch", cable_name, false, false),
+            dev("feed", "Speakers", cable_name, false, false),
+            dev("meeter", "Input", "VB-Audio VoiceMeeter VAIO", false, false),
+            // Installing the cable can leave its recording end as the Windows default.
+            dev("cable", "CABLE Output", cable_name, true, true),
+            dev("mic", "Microphone", "Arctis 7+", true, false),
+        ];
+        let mut s = Studio::default();
+        s.send_mic_to_cable(&d[..1]);
+        assert_eq!(s, Studio::default());
+        s.send_mic_to_cable(&d);
+        assert_eq!((s.strips[MIC].source.as_str(), s.strips[MIC].output.as_str()), ("mic", "feed"));
+        assert!(s.voice.suppression);
+        // Unknown listeners never block the microphone.
+        assert!(s.patch(MIC, &d, false).unwrap().is_some());
+        d[4].listening = Some(false);
+        assert_eq!(s.patch(MIC, &d, false), Err("Waiting for a recording app"));
+        assert_eq!(s.patch(MIC, &d, true).unwrap().unwrap().to, "headset");
+        d[4].listening = Some(true);
+        assert_eq!(s.patch(MIC, &d, false).unwrap().unwrap().to, "feed");
+        assert_eq!(cable_end(&d, "headset"), None);
+    }
+
+    #[test]
+    fn only_strips_that_change_the_sound_capture_it() {
+        let mut s = Strip { bypass: true, ..Default::default() };
+        assert!(!s.shapes());
+        s.eq.bands[3].hz = 700.;
+        assert!(!s.shapes());
+        s.eq.bands[3].db = -2.;
+        assert!(s.shapes());
+        assert!(Strip { smart: true, ..Default::default() }.shapes());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Stateful stereo processing at 48 kHz. One processor per bridge, never shared between routes.
 use crate::studio::{Band, Filter, Strip, Voice};
+use std::collections::VecDeque;
 use std::f64::consts::TAU;
 
 pub const FRAMES: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
@@ -67,6 +68,21 @@ pub struct Processor {
     dry: Vec<f32>,
     envelope: f32,
     gate: f32,
+    limit: Option<f32>,
+}
+
+/// Shortens queued stereo sound by `cut` frames, fading across the join so that it is not heard. Two devices never run at quite
+/// the same rate; this takes up the difference. Gives whether there was enough sound to do it.
+pub fn splice(queue: &mut VecDeque<f32>, cut: usize) -> bool {
+    if cut == 0 || queue.len() < 4 * cut {
+        return false;
+    }
+    for i in 0..2 * cut {
+        let t = (i / 2) as f32 / cut as f32;
+        queue[i] += (queue[i + 2 * cut] - queue[i]) * t;
+    }
+    queue.drain(2 * cut..4 * cut);
+    true
 }
 
 impl Processor {
@@ -100,9 +116,13 @@ impl Processor {
         // on edits and keep flat bands out of the per-sample loop.
         let bands = (!strip.bypass).then_some(strip.eq.bands);
         if self.bands != bands {
+            // While a slider is dragged the same filters stay in use: keep their history, or every step clicks.
+            let used = |b: Option<[Band; 10]>| b.map_or([false; 10], |b| b.map(|b| b.db != 0.));
+            if used(self.bands) != used(bands) {
+                self.history = Default::default();
+            }
             self.bands = bands;
             self.active = 0;
-            self.history = Default::default();
             if let Some(bands) = bands {
                 for b in bands.into_iter().filter(|b| b.db != 0.) {
                     self.filters[self.active] = Coeff::new(b);
@@ -138,8 +158,13 @@ impl Processor {
             };
             let compression =
                 if ratio > 1. && self.envelope > 0.2 { (self.envelope / 0.2).powf(1. / ratio - 1.) } else { 1. };
+            // Turn peaks past full scale down instead of clipping them. Sound that stays below is untouched.
+            let peak = peak * compression * self.gate;
+            let limit = self.limit.unwrap_or(1.);
+            let limit = (limit + (1. - limit) * 0.0002).min(1. / peak.max(1.));
+            self.limit = Some(if limit > 0.99999 { 1. } else { limit });
             for x in pair {
-                *x = (*x * compression * self.gate).clamp(-1., 1.)
+                *x = (*x * compression * self.gate * limit).clamp(-1., 1.)
             }
         }
     }
@@ -192,6 +217,37 @@ mod tests {
         strip.bypass = true;
         p.process(&mut block, &strip, None);
         assert_eq!(p.active, 0);
+    }
+
+    #[test]
+    fn boosts_are_limited_instead_of_clipped() {
+        let mut p = Processor::default();
+        let strip = Strip { boost: 12., ..Default::default() };
+        let tone = |f: usize| std::array::from_fn(|i| ((i / 2 + f * FRAMES) as f32 * 0.13).sin() * 0.5);
+        let mut last = [0.; SAMPLES];
+        for f in 0..20 {
+            last = tone(f);
+            p.process(&mut last, &strip, None);
+        }
+        assert!(last.iter().all(|x| x.abs() <= 1.));
+        // Clipped, this sine would spend two thirds of its time flat against full scale.
+        assert!(last.iter().filter(|x| x.abs() > 0.999).count() < SAMPLES / 5);
+        assert!(last.iter().any(|x| x.abs() > 0.9));
+    }
+
+    #[test]
+    fn splicing_shortens_without_a_step() {
+        let wave = |i: usize| (i as f32 * 0.02).sin();
+        let mut q: VecDeque<f32> = (0..960).flat_map(|i| [wave(i), -wave(i)]).collect();
+        assert!(splice(&mut q, 240));
+        assert_eq!(q.len(), 2 * 720);
+        assert_eq!((q[0], q[1]), (wave(0), -wave(0)));
+        assert_eq!(q[2 * 240], wave(480));
+        for i in 1..720 {
+            assert!((q[2 * i] - q[2 * i - 2]).abs() < 0.04, "step at {i}");
+            assert_eq!(q[2 * i], -q[2 * i + 1]);
+        }
+        assert!(!splice(&mut VecDeque::from(vec![0.; 100]), 240));
     }
 
     #[test]

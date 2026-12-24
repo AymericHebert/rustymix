@@ -1,4 +1,4 @@
 /target
 *.zip
 /dist
-/.github/audio-probe/target
+/.github/audio-e2e/target

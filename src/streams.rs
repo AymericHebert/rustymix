@@ -8,11 +8,14 @@ pub struct Owner {
     pub key: String,
     pub endpoint: String,
     pub unique: bool,
+    /// Playing now, rather than paused a moment ago.
+    pub active: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Path {
-    Preview,
+    /// No bus: the copy plays where the app plays, with the app itself veiled.
+    Insert,
     Waiting,
     Live,
 }
@@ -49,11 +52,11 @@ pub fn classify(
     if !first.unique || own.any(|s| !s.unique || s.key != first.key || s.endpoint != first.endpoint) {
         return Err("Multiple outputs or shared session");
     }
-    if sessions.iter().any(|s| s.pid != pid && includes(s.pid)) {
+    if sessions.iter().any(|s| s.active && s.pid != pid && includes(s.pid)) {
         return Err("Child app also plays audio");
     }
     Ok(if bus.is_empty() {
-        Path::Preview
+        Path::Insert
     } else if first.endpoint == bus {
         Path::Live
     } else {
@@ -87,7 +90,7 @@ impl Decisions {
 mod tests {
     use super::*;
     fn owner(pid: u32, endpoint: &str) -> Owner {
-        Owner { pid, key: format!("{pid}.exe"), endpoint: endpoint.into(), unique: true }
+        Owner { pid, key: format!("{pid}.exe"), endpoint: endpoint.into(), unique: true, active: true }
     }
     #[test]
     fn unrelated_sessions_can_share_a_bus_and_a_pid_is_counted_once() {
@@ -95,7 +98,7 @@ mod tests {
         let sessions = [owner(1, "bus"), owner(2, "bus"), owner(1, "bus")];
         for pid in [1, 2] {
             assert_eq!(classify(pid, &sessions, &parents, 9, "bus"), Ok(Path::Live));
-            assert_eq!(classify(pid, &sessions, &parents, 9, ""), Ok(Path::Preview));
+            assert_eq!(classify(pid, &sessions, &parents, 9, ""), Ok(Path::Insert));
             assert_eq!(classify(pid, &sessions, &parents, 9, "other"), Ok(Path::Waiting));
         }
     }
@@ -106,6 +109,8 @@ mod tests {
         assert_eq!(classify(1, &s, &parents, 9, "bus"), Err("Would capture RustyMix"));
         parents.insert(9, 0);
         assert_eq!(classify(1, &s, &parents, 9, "bus"), Err("Child app also plays audio"));
+        let paused = [owner(1, "bus"), Owner { active: false, ..owner(3, "bus") }];
+        assert_eq!(classify(1, &paused, &parents, 9, "bus"), Ok(Path::Live));
         assert_eq!(classify(3, &s, &parents, 9, "bus"), Ok(Path::Live));
         assert!(classify(9, &s, &parents, 9, "bus").is_err());
         assert!(classify(3, &s, &HashMap::new(), 9, "bus").is_err());

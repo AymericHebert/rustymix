@@ -1,11 +1,12 @@
 //! The engine: finds every app's audio session on every playback device and sets its volume to category × wheel × app.
 //!
-//! Direct routing uses Windows app defaults. Optional dedicated buses carry processed PCM.
+//! Direct routing uses Windows app defaults. A strip that changes the sound plays a processed copy of its apps in their place
+//! (see [`veil`]); optional buses carry processed PCM instead.
 mod apps;
 mod bridge;
-mod effect;
 mod loopback;
 mod policy;
+pub mod veil;
 use crate::streams::Route;
 use crate::studio::{DEFAULT, Device, MIC};
 use std::collections::HashMap;
@@ -51,6 +52,9 @@ struct Session {
     /// What this engine last set; `None` until it has set anything.
     last_set: Option<f32>,
     seen: bool,
+    /// When it was last playing.
+    played: Option<Instant>,
+    veil: Option<veil::Veil>,
 }
 
 pub fn spawn(shared: Shared) {
@@ -99,7 +103,8 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
 
         if stop {
             drop(streams);
-            for s in sessions.values() {
+            for s in sessions.values_mut() {
+                s.veil = None;
                 if s.pid != 0
                     && let Some(r) = &mut router
                     && program_name(s.pid).as_ref() == Some(&s.key)
@@ -158,7 +163,7 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
                 status[i] = e.into();
                 None
             });
-            if i < MIC && strip.per_app {
+            if i < MIC && if strip.source.is_empty() { strip.shapes() } else { strip.per_app } {
                 bridges[i] = None;
                 per_app[i] = if strip.source.is_empty() {
                     Some(crate::studio::Patch { from: String::new(), to: String::new() })
@@ -199,14 +204,21 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
                 status[i] = match rows.as_slice() {
                     [] => "Waiting for an app".into(),
                     [one] => one.state.clone(),
-                    _ if studio.strips[i].source.is_empty() => format!("Meter only · {} apps", rows.len()),
                     _ => format!("Live EQ · {}/{}", report.live[i], rows.len()),
                 };
             }
         }
+        if !report.veil.is_empty() {
+            veil::start_guard();
+        }
         let mut learnt: Vec<AppKey> = Vec::new();
         let mut live: HashMap<AppKey, LiveApp> = HashMap::new();
         for s in sessions.values_mut() {
+            if let Some(v) = &mut s.veil
+                && let Err(e) = v.set(report.veil.contains(&s.pid))
+            {
+                log::debug!("{}: {e}", s.key);
+            }
             if rescan && s.pid != 0 && program_name(s.pid).as_ref() == Some(&s.key) {
                 let i = config.category_of(&s.key).index();
                 let decision = if per_app[i].as_ref().is_some_and(|p| !p.from.is_empty()) {
@@ -252,6 +264,9 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
             }
 
             let active = unsafe { s.control.GetState() }.is_ok_and(|st| st == AudioSessionStateActive);
+            if active {
+                s.played = Some(started);
+            }
             let peak = s.meter.as_ref().and_then(|m| unsafe { m.GetPeakValue() }.ok()).unwrap_or(0.0);
             let e = live.entry(s.key.clone()).or_insert_with(|| LiveApp { key: s.key.clone(), active: false, peak: 0.0 });
             e.active |= active;
@@ -352,6 +367,7 @@ fn add(
     };
     let volume: ISimpleAudioVolume = control.cast()?;
     let meter: Option<IAudioMeterInformation> = control.cast().ok();
+    let veil = veil::Veil::new(&control).ok();
     log::info!("session: {key}");
     sessions.insert(
         id,
@@ -366,6 +382,8 @@ fn add(
             meter,
             last_set: None,
             seen: true,
+            played: None,
+            veil,
         },
     );
     Ok(())
@@ -444,16 +462,20 @@ fn enumerate(devices: &IMMDeviceEnumerator) -> windows::core::Result<Vec<Device>
                     let _ = PropVariantClear(&mut v);
                     value.ok()
                 });
+                let adapter = string(&PKEY_DeviceInterface_FriendlyName).unwrap_or_default();
                 let native = match role {
                     Some(1) => input,
                     Some(2) => !input,
                     _ => matches!(
-                        string(&PKEY_DeviceInterface_FriendlyName).as_deref(),
-                        Some("RustyMix Microphone" | "RustyMix Mic Feed")
+                        adapter.as_str(),
+                        "RustyMix Microphone" | "RustyMix Mic Feed"
                     ),
                 };
-                let listening = if input && native { recording_active(&device).ok() } else { None };
-                result.push(Device { input, default: id == default, id, name, native, listening });
+                let mut found = Device { input, default: id == default, id, name, native, listening: None, adapter };
+                if input && (native || found.is_cable()) {
+                    found.listening = recording_active(&device).ok();
+                }
+                result.push(found);
             }
         }
     }
