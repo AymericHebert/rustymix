@@ -4,6 +4,14 @@ foreach ($service in 'AudioEndpointBuilder', 'Audiosrv') {
   if ((Get-Service $service).StartType -eq 'Disabled') { Set-Service $service -StartupType Manual }
   Start-Service $service
 }
+# Windows Server denies desktop programs the microphone until someone allows it in Settings.
+foreach ($hive in 'HKLM:', 'HKCU:') {
+  foreach ($key in 'microphone', 'microphone\NonPackaged') {
+    $path = "$hive\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\$key"
+    New-Item $path -Force | Out-Null
+    Set-ItemProperty $path -Name Value -Value Allow
+  }
+}
 function Get-Driver($url, $name) {
   $dir = Join-Path $env:RUNNER_TEMP $name
   Invoke-WebRequest $url -OutFile "$dir.zip"

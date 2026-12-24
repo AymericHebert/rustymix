@@ -1,15 +1,12 @@
 //! Runs the real rustymix.exe on Windows with test apps playing, and measures what reaches the output device.
 //! CI only: `audio-e2e path\to\rustymix.exe`. It ends rustymix the hard way several times.
-use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{StructuredStorage::*, *};
-use windows::Win32::System::Variant::VT_BLOB;
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SendMessageW, WM_ENDSESSION};
 use windows::core::*;
 
@@ -20,15 +17,6 @@ fn fmt() -> WAVEFORMATEX {
 }
 fn sleep(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms))
-}
-
-#[implement(IActivateAudioInterfaceCompletionHandler)]
-struct Done(mpsc::Sender<()>);
-impl IActivateAudioInterfaceCompletionHandler_Impl for Done_Impl {
-    fn ActivateCompleted(&self, _: Ref<IActivateAudioInterfaceAsyncOperation>) -> Result<()> {
-        let _ = self.0.send(());
-        Ok(())
-    }
 }
 
 fn devices(flow: EDataFlow) -> Result<Vec<(String, String, IMMDevice)>> {
@@ -51,38 +39,7 @@ fn open(d: &IMMDevice, flags: u32) -> Result<IAudioClient> {
         Ok(c)
     }
 }
-/// The app's own copy, as rustymix captures it.
-fn process(pid: u32) -> Result<IAudioClient> {
-    unsafe {
-        let mut p = AUDIOCLIENT_ACTIVATION_PARAMS {
-            ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
-            Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
-                ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
-                    TargetProcessId: pid,
-                    ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
-                },
-            },
-        };
-        let blob = BLOB { cbSize: size_of_val(&p) as u32, pBlobData: (&raw mut p).cast() };
-        let pv = ManuallyDrop::new(PROPVARIANT {
-            Anonymous: PROPVARIANT_0 {
-                Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 { vt: VT_BLOB, Anonymous: PROPVARIANT_0_0_0 { blob }, ..Default::default() }),
-            },
-        });
-        let (tx, rx) = mpsc::channel();
-        let cb: IActivateAudioInterfaceCompletionHandler = Done(tx).into();
-        let op = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*pv), &cb)?;
-        rx.recv_timeout(Duration::from_secs(8)).expect("activation");
-        let (mut hr, mut o) = (HRESULT::default(), None);
-        op.GetActivateResult(&mut hr, &mut o)?;
-        hr.ok()?;
-        let c: IAudioClient = o.unwrap().cast()?;
-        c.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | CONV, 10_000_000, 0, &fmt(), None)?;
-        Ok(c)
-    }
-}
-
-/// A capture that never stops (process loopback does not survive Stop and Start). Left channel, with Windows' own timestamps.
+/// A running capture: the left channel, with Windows' own timestamps.
 struct Ear(IAudioClient, IAudioCaptureClient);
 impl Ear {
     fn new(c: IAudioClient) -> Result<Self> {
@@ -164,6 +121,7 @@ fn play(id: &str, kind: &str, hz: f64) -> Result<()> {
         let c: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
         c.Initialize(AUDCLNT_SHAREMODE_SHARED, CONV, 1_000_000, 0, &fmt(), None)?;
         let r: IAudioRenderClient = c.GetService()?;
+        let clock: IAudioClock = c.GetService()?;
         let size = c.GetBufferSize()?;
         let (mut n, mut seed) = (0u64, 1u32);
         c.Start()?;
@@ -186,6 +144,13 @@ fn play(id: &str, kind: &str, hz: f64) -> Result<()> {
             }
             r.ReleaseBuffer(k, 0)?;
             sleep(10);
+            if kind == "clicks" {
+                // When Windows plays the first sample of each half second, on the clock the captures are stamped with.
+                let (mut at, mut now) = (0, 0);
+                clock.GetPosition(&mut at, Some(&mut now))?;
+                let start = now as f64 / 10_000. - at as f64 * 1000. / clock.GetFrequency()? as f64;
+                std::fs::write(std::env::temp_dir().join("rustymix-e2e/clicks"), start.to_string()).unwrap();
+            }
         }
     }
     Ok(())
@@ -244,34 +209,27 @@ impl Lab {
         }
     }
 }
-/// How long after `a` a click arrives in `b`, in ms (middle of several).
-fn delay(a: &Ear, b: &Ear) -> Result<f64> {
-    a.packets()?;
-    b.packets()?;
-    let (mut pa, mut pb) = (Vec::new(), Vec::new());
-    for _ in 0..150 {
+/// How long after an app plays a click it is heard, in ms (middle of several).
+fn delay(lab: &Lab, ear: &Ear) -> Result<f64> {
+    ear.packets()?;
+    let mut heard = Vec::new();
+    let mut last = f64::MIN;
+    for _ in 0..200 {
         sleep(20);
-        pa.extend(a.packets()?);
-        pb.extend(b.packets()?);
-    }
-    let clicks = |p: &[(u64, Vec<f64>)]| {
-        let top = p.iter().flat_map(|p| &p.1).fold(0f64, |m, x| m.max(x.abs()));
-        let mut v: Vec<f64> = Vec::new();
-        for (at, s) in p {
+        let start: Option<f64> = std::fs::read_to_string(lab.dir.join("clicks")).ok().and_then(|s| s.parse().ok());
+        for (at, s) in ear.packets()? {
             for (i, x) in s.iter().enumerate() {
-                let t = *at as f64 / 10_000. + i as f64 / 48.;
-                if top > 0. && x.abs() > top * 0.4 && v.last().is_none_or(|l| t - l > 100.) {
-                    v.push(t);
+                let t = at as f64 / 10_000. + i as f64 / 48.;
+                if x.abs() > 0.2 && t - last > 100. {
+                    last = t;
+                    heard.extend(start.map(|start| (t - start + 100.).rem_euclid(500.) - 100.));
                 }
             }
         }
-        v
-    };
-    let (ca, cb) = (clicks(&pa), clicks(&pb));
-    let mut d: Vec<f64> = ca.iter().filter_map(|a| cb.iter().map(|b| b - a).find(|d| (-50. ..300.).contains(d))).collect();
-    d.sort_by(f64::total_cmp);
-    println!("     clicks: {} in, {} out, delays {d:.1?}", ca.len(), cb.len());
-    Ok(d.get(d.len() / 2).copied().unwrap_or(f64::NAN))
+    }
+    println!("     clicks heard after {heard:.1?}");
+    heard.sort_by(f64::total_cmp);
+    Ok(heard.get(heard.len() / 2).copied().unwrap_or(f64::NAN))
 }
 
 fn main() -> Result<()> {
@@ -345,14 +303,12 @@ fn main() -> Result<()> {
     println!("\n# added delay");
     let game = lab.app("game.exe", &id, "clicks", 0.);
     sleep(1500);
-    let tap = Ear::new(process(game.0.id())?)?;
-    let direct = delay(&tap, &ear)?;
+    let direct = delay(&lab, &ear)?;
     let mixer = lab.mixer(-1., off);
-    let through = delay(&tap, &ear)?;
+    let through = delay(&lab, &ear)?;
     lab.check("added delay, ms", through - direct, 0. ..=60.);
     mixer.kill();
     game.kill();
-    drop(tap);
 
     println!("\n# microphone: noise into one cable, through rustymix into the other, recorded there as Discord would");
     let (plays, records) = (devices(eRender)?, devices(eCapture)?);

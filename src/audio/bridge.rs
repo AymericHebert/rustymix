@@ -77,6 +77,8 @@ impl Bridge {
                 p.hopeless = e.code() == NOT_VEILED;
                 p.error = Some(if p.hopeless {
                     "This app cannot be processed".into()
+                } else if i == MIC && e.code() == windows::Win32::Foundation::E_ACCESSDENIED {
+                    "Allow desktop apps under Windows Settings → Privacy → Microphone".into()
                 } else {
                     format!("Audio stream unavailable ({:08X})", e.code().0)
                 });
