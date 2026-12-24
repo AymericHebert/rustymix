@@ -404,7 +404,10 @@ impl MixerWindow {
         let v = &f.config.studio.voice;
         let color = accent(MIC, p);
         let mic = &f.config.studio.strips[MIC];
-        let hardware = f.hardware.as_ref().filter(|h| mic.output.is_empty() && !f.monitor && h.0 == mic.source);
+        let hardware = f.hardware.as_ref().filter(|h| {
+            let direct = f.engine[1] != Health::Absent || mic.output.is_empty() && !f.monitor;
+            direct && h.0 == mic.source
+        });
         let command = hardware.map(|(id, _, muted, _)| (id.clone(), !*muted));
         let (slider, value, muted, peak, note) = match hardware {
             Some((_, level, muted, peak)) => (&self.studio.hardware, *level, *muted, *peak, "Windows mic".to_string()),
@@ -579,6 +582,7 @@ impl MixerWindow {
                     .child(div().flex_1())
                     .child(button("browse", "Profiles", false, p, cx, |t| t.page = Page::Profiles)),
             )
+            .when(i >= MIC, |el| el.child(self.engine_tile(i, f, p, cx)))
             .child(
                 tile(p)
                     .p_3()
@@ -659,7 +663,6 @@ impl MixerWindow {
                         .child(toggle("Smart volume", strip.smart, cx, move |s, on| s.strip_mut(i).smart = on)),
                 )
             })
-            .when(i >= MIC, |el| el.child(self.engine_tile(i, f, p, cx)))
             .when(i < MIC, |el| {
                 el.child(
                     tile(p)
@@ -720,7 +723,7 @@ impl MixerWindow {
                     ),
                     Some(format!("Set up {what}")),
                 ),
-                None if chosen.is_empty() => ("No device found".into(), None),
+                None if chosen.is_empty() => (format!("Choose your {} below", if mic { "microphone" } else { "headset" }), None),
                 None => ("Connect the device to set it up".into(), None),
             },
             Health::Waiting => ("Set up. It starts with the next sound.".into(), None),
@@ -772,15 +775,20 @@ impl MixerWindow {
                     }),
             )
             .when_some(f.setup_error.clone(), |el, e| el.child(div().text_xs().text_color(p.danger).child(e)))
-            .child(
-                h_flex()
-                    .gap_3()
-                    .when(!mic, |el| {
-                        el.child("Headset").child(div().w(px(280.)).child(self.device_button(HEADSET, false, f, p, cx)))
-                    })
-                    .child(div().flex_1())
-                    .child(toggle("Keep on when RustyMix is closed", f.config.studio.keep_engine, cx, |s, on| s.keep_engine = on)),
-            )
+            .when(!mic || there, |el| {
+                el.child(
+                    h_flex()
+                        .gap_3()
+                        .when(!mic, |el| {
+                            el.child("Headset").child(div().w(px(280.)).child(self.device_button(HEADSET, false, f, p, cx)))
+                        })
+                        .child(div().flex_1())
+                        .when(there, |el| {
+                            let keep = f.config.studio.keep_engine;
+                            el.child(toggle("Keep on when RustyMix is closed", keep, cx, |s, on| s.keep_engine = on))
+                        }),
+                )
+            })
     }
 
     pub(super) fn mic_page(&self, f: &Frame, p: &Palette, cx: &Context<Self>) -> impl IntoElement {

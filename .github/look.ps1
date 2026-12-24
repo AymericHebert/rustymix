@@ -13,6 +13,14 @@ $out = New-Item -ItemType Directory -Force look
 $env:RUSTYMIX_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'look'
 $env:RUST_LOG = 'rustymix=info'
 New-Item -ItemType Directory -Force $env:RUSTYMIX_CONFIG_DIR | Out-Null
+# (the two cables stand for a headset and a microphone; the app itself only offers real ones)
+function Id($flow, $name) {
+  Get-PnpDevice -Class AudioEndpoint | Where-Object { $_.FriendlyName -like $name -and $_.InstanceId -like "*{0.0.$flow.*" } |
+    ForEach-Object { ($_.InstanceId -split '\\')[-1].ToLower() } | Select-Object -First 1
+}
+$headset = Id 0 'CABLE Input*'; $mic = Id 1 'Hi-Fi*'; "$headset $mic"
+$config = @{ studio = @{ headset = @{ output = $headset }; strips = @(@{}, @{}, @{}, @{}, @{ source = $mic }) } }
+$config | ConvertTo-Json -Depth 9 | Set-Content "$env:RUSTYMIX_CONFIG_DIR\config.json"
 $app = Start-Process target\debug\rustymix.exe -PassThru -RedirectStandardError look\log.txt
 Start-Sleep 8
 $app.Refresh(); $h = $app.MainWindowHandle
@@ -29,9 +37,16 @@ function Shot($name) {
 [U]::MoveWindow($h, 0, 0, $w, $t, $true) | Out-Null; [U]::SetForegroundWindow($h) | Out-Null
 Start-Sleep 2; Shot 1-mixer
 $left = ($w - 607) / 2
-Click ($left + 120) 56; Shot 2-equalizer
-Click ($left + 313) 56; Shot 3-microphone
-Click ($left + 215) 56; Shot 4-profiles
+function Installed($when) { "$when`: " + ((Get-ChildItem 'HKLM:\SOFTWARE\RustyMix\Engine\Devices' -ErrorAction SilentlyContinue).PSChildName -join ' ') }
+# (buttons are found by trying along the right edge of the panel, where they are)
+Click ($left + 120) 56; Shot 2-headset
+Click ($w - 100) 178; Start-Sleep 12; Shot 3-headset-set-up; Installed 'after headset'
+Click ($left + 313) 56; Shot 4-microphone
+Click ($w - 100) 170; Start-Sleep 12; Shot 5-microphone-set-up; Installed 'after microphone'
+Click ($left + 34) 56; Shot 6-mixer
+Click ($left + 120) 56
+Click ($w - 100) 178; Start-Sleep 12; Shot 7-headset-removed; Installed 'after removing headset'
 Stop-Process $app
+& target\debug\rustymix.exe --engine | Out-Default; Installed 'at the end'
 Get-Content look\log.txt
 exit 0
