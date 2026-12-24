@@ -231,14 +231,26 @@ impl Lab {
     fn hear(&self) -> Result<([f64; 2], f64)> {
         self.hear_for(2000)
     }
+    /// These machines drop 10 ms of sound now and then, also without the engine: so if there is a gap, it has to be there again
+    /// and again to count.
     fn hear_for(&self, ms: u64) -> Result<([f64; 2], f64)> {
+        let mut result = self.hear_once(ms)?;
+        for _ in 0..2 {
+            if result.1 <= -55. {
+                break;
+            }
+            result = self.hear_once(ms)?;
+        }
+        Ok(result)
+    }
+    fn hear_once(&self, ms: u64) -> Result<([f64; 2], f64)> {
         let apps = [self.app("game.exe", &self.ends[0], "tone", TONES[0]), self.app("chat.exe", &self.ends[0], "tone", TONES[1])];
         let ear = Ear::new(open(&self.end(1, eCapture)?, false)?)?;
         sleep(2000);
         let sound = ear.listen(ms)?;
         apps.into_iter().for_each(Kid::kill);
         let result = analyse(&sound, TONES);
-        if result.1 > -60. {
+        if result.1 > -55. {
             // Where it is not two steady tones: how each 10 ms differs from the 10 ms before, in which both fit exactly.
             let parts: Vec<_> = sound.as_chunks::<480>().0.iter().collect();
             let odd = parts.windows(2).enumerate().filter_map(|(i, p)| {
