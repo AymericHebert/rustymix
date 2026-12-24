@@ -33,7 +33,7 @@ Most updates of RustyMix leave the engine alone. When one brings a newer engine,
 
 - Windows only loads effects signed by Microsoft unless a system setting, `DisableProtectedAudioDG`, is turned on. The setup turns it on, and removing the last device turns it back off. While it is on, some apps with copy-protected audio may refuse to play. Equalizer APO needs the same setting.
 - The engine runs inside Windows' audio process, so a fault in it could stop all sound. If that happens, click **Remove headset EQ** and restart the PC.
-- Programs that use a device exclusively, or through ASIO, bypass Windows' effects and so the EQ.
+- Programs that use a device exclusively, through ASIO, or that ask Windows for raw sound bypass Windows' effects, and so the EQ and the noise cancellation.
 - Sound with more than eight channels passes unchanged.
 
 ### Optional: a separate EQ for one group

@@ -240,9 +240,9 @@ impl Lab {
         let result = analyse(&sound, TONES);
         if result.1 > -60. {
             // Where it is not two steady tones: how each 10 ms differs from the 10 ms before, in which both fit exactly.
-            let parts: Vec<_> = sound.chunks_exact(480).collect();
+            let parts: Vec<_> = sound.as_chunks::<480>().0.iter().collect();
             let odd = parts.windows(2).enumerate().filter_map(|(i, p)| {
-                let change = rms(&p[0].iter().zip(p[1]).map(|(a, b)| a - b).collect::<Vec<_>>());
+                let change = rms(&p[0].iter().zip(p[1].iter()).map(|(a, b)| a - b).collect::<Vec<_>>());
                 (change > -60.).then(|| format!("{} ms: {:.0} dB, changed by {change:.0}", (i + 1) * 10, rms(p[1])))
             });
             println!("     uneven at {:#?}", odd.take(12).collect::<Vec<_>>());
