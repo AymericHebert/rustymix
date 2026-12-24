@@ -122,6 +122,18 @@ impl Drop for Ear {
     }
 }
 
+/// How many programs record from `d` right now.
+fn recorders(d: &IMMDevice) -> Result<usize> {
+    unsafe {
+        let list = d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
+        let mut n = 0;
+        for i in 0..list.GetCount()? {
+            n += (list.GetSession(i)?.GetState()? == AudioSessionStateActive) as usize;
+        }
+        Ok(n)
+    }
+}
+
 fn db(x: f64) -> f64 {
     20. * x.max(1e-12).log10()
 }
@@ -342,24 +354,34 @@ fn main() -> Result<()> {
     game.kill();
     drop(tap);
 
-    println!("\n# microphone: noise into one virtual device, through rustymix, out of another");
-    let feed = devices(eRender)?.into_iter().find(|d| d.1.contains("VB-Audio") && !d.1.contains("16"));
-    let mic = devices(eCapture)?.into_iter().find(|d| d.1.contains("VB-Audio"));
-    let sink = devices(eRender)?.into_iter().find(|d| d.1.contains("Scream") && d.0 != id);
-    if let (Some(feed), Some(mic), Some(sink)) = (feed, mic, sink) {
-        let ear = Ear::new(open(&sink.2, AUDCLNT_STREAMFLAGS_LOOPBACK)?)?;
-        let noise = lab.app("room.exe", &feed.0, "noise", 0.);
+    println!("\n# microphone: noise into one cable, through rustymix into the other, recorded there as Discord would");
+    let (plays, records) = (devices(eRender)?, devices(eCapture)?);
+    let end = |name: &str| Some(name.split_once(" (")?.1.to_string());
+    let cables = |list: Vec<(String, String, IMMDevice)>| {
+        list.into_iter().filter(|d| d.1.contains("VB-Audio") && !d.1.contains("16 Ch")).collect::<Vec<_>>()
+    };
+    let (plays, records) = (cables(plays), cables(records));
+    let room = plays.iter().find(|d| d.0 == id);
+    let send = plays.iter().find(|d| d.0 != id);
+    if let (Some(room), Some(send)) = (room, send) {
+        let recording = |p: &(String, String, IMMDevice)| records.iter().find(|d| end(&d.1) == end(&p.1)).expect("recording end");
+        let (mic, discord) = (recording(room), recording(send));
+        let noise = lab.app("room.exe", &room.0, "noise", 0.);
         let mut level = [0.; 2];
         for (i, clean) in [false, true].into_iter().enumerate() {
-            let mixer = lab.mixer(0., (&mic.0, &sink.0, clean));
+            let mixer = lab.mixer(0., (&mic.0, &send.0, clean));
+            lab.check("microphone open with nobody listening", recorders(&mic.2)? as f64, 0. ..=0.);
+            let ear = Ear::new(open(&discord.2, 0)?)?;
+            sleep(3000);
+            lab.check("microphone open with Discord listening", recorders(&mic.2)? as f64, 1. ..=1.);
             level[i] = rms(&ear.listen(2000)?);
             mixer.kill();
         }
         noise.kill();
-        lab.check("noise sent on, dB", level[0], -40. ..=-25.);
-        lab.check("after noise cancellation, dB", level[1] - level[0], -200. ..=-12.);
+        lab.check("noise as Discord hears it, dB", level[0], -40. ..=-25.);
+        lab.check("change with noise cancellation, dB", level[1] - level[0], -200. ..=-12.);
     } else {
-        println!("skipped: needs a second virtual device");
+        println!("skipped: needs two cables");
     }
 
     println!("\n{}", std::fs::read_to_string(lab.dir.join("log.txt")).unwrap_or_default());
