@@ -1,5 +1,4 @@
-//! One capture, one DSP state and one output per playing process. Without a bus the copy replaces the app on the device
-//! it already plays on, and `Report::veil` names the processes to hide. With a bus keep the renderer silent until Windows
+//! One capture, one DSP state and one output per process playing on a shared bus. The output stays silent until Windows
 //! actually shows the app playing there, even if routing reported success.
 use super::{Session, bridge::Bridge, loopback, program_name};
 use crate::{
@@ -33,8 +32,6 @@ pub struct Report {
     pub decisions: Decisions,
     pub rows: [Vec<crate::shared::StreamRow>; MIC],
     pub live: [usize; MIC],
-    /// Processes whose own sound is to be hidden: their processed copy is playing.
-    pub veil: HashSet<u32>,
 }
 impl Apps {
     pub fn update(
@@ -78,12 +75,6 @@ impl Apps {
             let key = &owner.key;
             let i = config.category_of(key).index();
             let Some(patch) = &patches[i] else { continue };
-            // Without a bus the copy plays where the app does.
-            let patch = if patch.from.is_empty() {
-                &Patch { from: String::new(), to: owner.endpoint.clone() }
-            } else {
-                patch
-            };
             if !seen.insert(pid) {
                 continue;
             }
@@ -108,7 +99,7 @@ impl Apps {
                         a.key != *key
                             || a.strip != i
                             || a.bridge.patch != *patch
-                            || (a.since.elapsed() > RETRY && a.bridge.failed() && !a.bridge.hopeless())
+                            || (a.since.elapsed() > RETRY && a.bridge.failed())
                     }) {
                         self.active.remove(&pid);
                     }
@@ -120,7 +111,7 @@ impl Apps {
                     });
                     let silent = muted.contains(&pid) || config.session_level(key, balance) <= 0.;
                     let (ready, peak, error) = bridge.app_update(&config.studio.strips[i]);
-                    let route = if error.is_some() || path == Path::Insert {
+                    let route = if error.is_some() {
                         Route::Direct
                     } else if ready {
                         Route::Bus
@@ -129,11 +120,7 @@ impl Apps {
                     };
                     report.decisions.report(key, route);
                     row.peak = peak;
-                    if ready && path == Path::Insert && error.is_none() {
-                        report.veil.insert(pid);
-                        report.live[i] += 1;
-                        row.state = if silent { "Muted" } else { "Live EQ" }.into();
-                    } else if ready && path == Path::Live && error.is_none() {
+                    if ready && path == Path::Live && error.is_none() {
                         pending.push((i, report.rows[i].len(), silent));
                     } else {
                         row.state = error.unwrap_or_else(|| {
@@ -167,7 +154,6 @@ impl Apps {
             }
             .into();
         }
-        forward.extend(&report.veil);
         for (pid, a) in &self.active {
             a.bridge.forward(forward.contains(pid));
         }

@@ -1,5 +1,6 @@
 use super::*;
-use crate::studio::{DEFAULT, Equalizer, Filter, MIC, NAMES, Studio, VIRTUAL_MIC, cable, cable_end, mic_pair};
+use crate::shared::Health;
+use crate::studio::{DEFAULT, Device, Equalizer, Filter, HEADSET, MIC, NAMES, Studio, VIRTUAL_MIC, cable_end, mic_pair};
 use crate::{dsp::Coeff, profiles};
 
 pub(super) struct StudioUi {
@@ -32,7 +33,7 @@ const PARAMS: [(&str, f32, f32, f32, &str); 12] = [
     ("Monitor level", 0., 100., 1., "%"),
 ];
 fn values(s: &Studio, i: usize, b: usize) -> [f32; 12] {
-    let t = &s.strips[i];
+    let t = s.strip(i);
     let band = t.eq.bands[b];
     let v = &s.voice;
     [
@@ -53,7 +54,7 @@ fn values(s: &Studio, i: usize, b: usize) -> [f32; 12] {
 impl StudioUi {
     pub(super) fn new(s: &Studio, window: &mut Window, cx: &mut Context<MixerWindow>, subs: &mut Vec<Subscription>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search profiles or headphones"));
-        let initial = values(s, 0, 0);
+        let initial = values(s, HEADSET, 0);
         let sliders = PARAMS
             .iter()
             .enumerate()
@@ -65,10 +66,10 @@ impl StudioUi {
                     let b = this.studio.band;
                     this.change(|cfg| {
                         let s = &mut cfg.studio;
-                        let t = &mut s.strips[i];
                         if (2..=5).contains(&k) {
-                            t.eq.name = "Custom".into()
+                            s.strip_mut(i).eq.name = "Custom".into()
                         }
+                        let t = s.strip_mut(i);
                         match k {
                             0 => s.master = value / 100.,
                             1 => s.voice.volume = value / 100.,
@@ -101,7 +102,7 @@ impl StudioUi {
             cx.notify()
         }));
         Self {
-            channel: 0,
+            channel: HEADSET,
             band: 0,
             picker: None,
             sliders,
@@ -140,7 +141,15 @@ impl StudioUi {
     }
 }
 fn accent(i: usize, p: &Palette) -> Hsla {
-    if i == MIC { look::hex(if p.dark { 0xff83ab } else { 0xbb2457 }) } else { p.category(Category::ALL[i]) }
+    match i {
+        MIC => look::hex(if p.dark { 0xff83ab } else { 0xbb2457 }),
+        HEADSET => p.accent,
+        _ => p.category(Category::ALL[i]),
+    }
+}
+/// The device to set up when none was chosen: the one in use.
+fn likely(devices: &[Device], input: bool) -> Option<&Device> {
+    devices.iter().filter(|d| d.input == input && !d.native && !d.is_cable()).max_by_key(|d| d.default)
 }
 fn button(
     id: impl Into<SharedString>,
@@ -204,7 +213,7 @@ impl MixerWindow {
             .child(Slider::new(&self.studio.sliders[k]).accessibility_label(label).bg(color).text_color(white()))
     }
     pub(super) fn device_button(&self, i: usize, source: bool, f: &Frame, p: &Palette, cx: &Context<Self>) -> AnyElement {
-        let strip = &f.config.studio.strips[i];
+        let strip = f.config.studio.strip(i);
         let id = if source { &strip.source } else { &strip.output };
         let name = if id == VIRTUAL_MIC {
             "RustyMix Microphone"
@@ -212,6 +221,7 @@ impl MixerWindow {
             "Windows default"
         } else if id.is_empty() {
             match (i == MIC, source) {
+                _ if i == HEADSET => "Select headset",
                 (true, true) => "Select mic",
                 (true, false) => "Send off",
                 (false, true) => "Off",
@@ -246,8 +256,9 @@ impl MixerWindow {
         let (i, source) = self.studio.picker.unwrap();
         let input = i == MIC && source;
         let (title, hint) = match (i == MIC, source) {
+            _ if i == HEADSET => ("Device", "The EQ applies to everything this device plays."),
             (true, true) => {
-                ("Microphone input", "Choose your physical microphone. Processing starts during a test or an active send.")
+                ("Microphone input", "Choose your physical microphone.")
             }
             (true, false) => (
                 "Processed mic output",
@@ -255,18 +266,18 @@ impl MixerWindow {
             ),
             (false, true) => (
                 "Effects bus",
-                "The EQ works with this Off. A silent virtual playback device here keeps apps at full level for programs that capture one app's sound.",
+                "Only for a separate EQ on this group. Needs a silent virtual playback device that nothing else uses.",
             ),
             _ => (
                 "Playback device",
                 "Apps using a fixed device may need to switch to Default or restart. System sounds stay on Windows’ output.",
             ),
         };
-        let strip = &f.config.studio.strips[i];
+        let strip = f.config.studio.strip(i);
         let current = if source { &strip.source } else { &strip.output };
         let mut choices =
-            vec![(String::new(), if i == MIC || source { "Off".to_string() } else { "Keep app device".to_string() })];
-        if !source && i != MIC {
+            vec![(String::new(), if i >= MIC || source { "Off".to_string() } else { "Keep app device".to_string() })];
+        if !source && i < MIC {
             choices.push((DEFAULT.into(), "Windows default".into()))
         }
         if i == MIC && !source && mic_pair(&f.devices).is_ok() {
@@ -290,7 +301,7 @@ impl MixerWindow {
             .children(choices.into_iter().enumerate().map(|(j, (id, name))| {
                 button(format!("endpoint-{j}"), name, id == *current, p, cx, move |t| {
                     t.change(|c| {
-                        let strip = &mut c.studio.strips[i];
+                        let strip = c.studio.strip_mut(i);
                         if source {
                             strip.source = id.clone()
                         } else {
@@ -309,9 +320,12 @@ impl MixerWindow {
     }
     pub(super) fn profile_button(&self, i: usize, f: &Frame, p: &Palette, cx: &Context<Self>) -> AnyElement {
         let tint = accent(i, p);
-        let eq = &f.config.studio.strips[i].eq;
+        let id = i;
+        // A group without a bus is heard with the headset's EQ.
+        let i = if i < MIC && f.config.studio.strips[i].source.is_empty() { HEADSET } else { i };
+        let eq = &f.config.studio.strip(i).eq;
         h_flex()
-            .id(("edit-profile", i))
+            .id(("edit-profile", id))
             .gap_1()
             .cursor_pointer()
             .text_color(tint)
@@ -439,7 +453,7 @@ impl MixerWindow {
                 p,
             ))
             .child(div().h(px(1.)).bg(p.border).mt_1())
-            .child(toggle("Suppression", v.suppression, cx, |s, on| s.voice.suppression = on))
+            .child(toggle("Noise cancellation", v.suppression, cx, |s, on| s.voice.suppression = on))
             .child(toggle("Noise gate", v.gate, cx, |s, on| s.voice.gate = on))
             .child(button("mic-settings", "Mic settings", false, p, cx, |t| t.page = Page::Microphone))
     }
@@ -485,8 +499,8 @@ fn graph(eq: &Equalizer, color: Hsla, p: &Palette) -> impl IntoElement {
 }
 impl MixerWindow {
     fn channel_tabs(&self, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        h_flex().gap_1().children(NAMES.iter().enumerate().map(|(i, name)| {
-            button(format!("choose-{i}"), *name, self.studio.channel == i, p, cx, move |t| t.studio.channel = i)
+        h_flex().gap_1().children([HEADSET, MIC, 0, 1, 2, 3].map(|i| {
+            button(format!("choose-{i}"), NAMES[i], self.studio.channel == i, p, cx, move |t| t.studio.channel = i)
         }))
     }
     fn interactive_graph(&self, eq: &Equalizer, tint: Hsla, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
@@ -531,7 +545,7 @@ impl MixerWindow {
                 let x = ((e.position.x - rect.origin.x) / rect.size.width).clamp(0., 1.);
                 let y = ((e.position.y - rect.origin.y) / rect.size.height).clamp(0., 1.);
                 t.change(|c| {
-                    let eq = &mut c.studio.strips[t.studio.channel].eq;
+                    let eq = &mut c.studio.strip_mut(t.studio.channel).eq;
                     eq.name = "Custom".into();
                     let band = &mut eq.bands[t.studio.band];
                     band.hz = (20. * 1000f32.powf(x)).round();
@@ -545,15 +559,15 @@ impl MixerWindow {
     pub(super) fn eq_page(&self, f: &Frame, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let i = self.studio.channel;
         let b = self.studio.band;
-        let strip = &f.config.studio.strips[i];
+        let strip = f.config.studio.strip(i);
         let eq = &strip.eq;
         let tint = accent(i, p);
-        let status = if !f.status[i].is_empty() {
-            f.status[i].clone()
-        } else if i == MIC {
-            "Set up the mic send to hear effects".into()
-        } else {
-            "Flat · apps play directly".into()
+        let status = match f.status.get(i) {
+            Some(status) if !status.is_empty() => status.clone(),
+            _ if strip.source.is_empty() => {
+                "These apps are heard with the Headset EQ. One of their own needs a virtual playback device as a bus.".into()
+            }
+            _ => String::new(),
         };
         v_flex()
             .gap_3()
@@ -575,16 +589,16 @@ impl MixerWindow {
                         h_flex()
                             .gap_3()
                             .child(div().flex_1().truncate().text_color(tint).font_semibold().child(eq.name.clone()))
-                            .child(toggle("Bypass EQ", strip.bypass, cx, move |s, on| s.strips[i].bypass = on))
+                            .child(toggle("Bypass EQ", strip.bypass, cx, move |s, on| s.strip_mut(i).bypass = on))
                             .child(button("save-copy", "Save copy", true, p, cx, move |t| {
                                 t.change(|c| {
                                     let s = &mut c.studio;
-                                    let mut copy = s.strips[i].eq.clone();
+                                    let mut copy = s.strip(i).eq.clone();
                                     let number =
                                         (1..).find(|j| !s.library.contains_key(&format!("{} mix {j}", NAMES[i]))).unwrap();
                                     copy.name = format!("{} mix {number}", NAMES[i]);
                                     s.library.insert(copy.name.clone(), copy.clone());
-                                    s.strips[i].eq = copy;
+                                    s.strip_mut(i).eq = copy;
                                 });
                             })),
                     )
@@ -624,7 +638,7 @@ impl MixerWindow {
                             |(kind, label)| {
                                 button(label, label, eq.bands[b].kind == kind, p, cx, move |t| {
                                     t.change(|c| {
-                                        let eq = &mut c.studio.strips[i].eq;
+                                        let eq = &mut c.studio.strip_mut(i).eq;
                                         eq.name = "Custom".into();
                                         eq.bands[b].kind = kind
                                     })
@@ -642,38 +656,34 @@ impl MixerWindow {
                         .gap_4()
                         .child(self.param(6, f, tint))
                         .child(self.param(7, f, tint))
-                        .child(toggle("Smart volume", strip.smart, cx, move |s, on| s.strips[i].smart = on)),
+                        .child(toggle("Smart volume", strip.smart, cx, move |s, on| s.strip_mut(i).smart = on)),
                 )
             })
-            .child(
-                tile(p)
-                    .p_3()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(div().flex_1().text_xs().text_color(p.text_secondary).child(status))
-                    .when(i != MIC, |el| {
-                        el.child("Bus")
-                            .child(div().w(px(196.)).child(self.device_button(i, true, f, p, cx)))
-                            .child("Output")
-                            .child(div().w(px(196.)).child(self.device_button(i, false, f, p, cx)))
-                    })
-                    .when(i == MIC, |el| {
-                        el.child(button("mic-setup", "Microphone", false, p, cx, |t| t.page = Page::Microphone))
-                    }),
-            )
-            .when(i != MIC && !(f.streams[i].is_empty() && strip.source.is_empty()), |el| {
+            .when(i >= MIC, |el| el.child(self.engine_tile(i, f, p, cx)))
+            .when(i < MIC, |el| {
+                el.child(
+                    tile(p)
+                        .p_3()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(div().flex_1().text_xs().text_color(p.text_secondary).child(status))
+                        .child("Bus")
+                        .child(div().w(px(196.)).child(self.device_button(i, true, f, p, cx)))
+                        .child("Output")
+                        .child(div().w(px(196.)).child(self.device_button(i, false, f, p, cx))),
+                )
+            })
+            .when(i < MIC && !strip.source.is_empty(), |el| {
                 el.child(
                     tile(p)
                         .p_3()
                         .flex()
                         .flex_col()
                         .gap_3()
-                        .when(!strip.source.is_empty(), |panel| {
-                            panel.child(toggle("Share this bus with other strips", strip.per_app, cx, move |s, on| {
-                                s.strips[i].per_app = on
-                            }))
-                        })
+                        .child(toggle("Share this bus with other strips", strip.per_app, cx, move |s, on| {
+                            s.strips[i].per_app = on
+                        }))
                         .children(f.streams[i].iter().map(|r| {
                             let level = if r.peak > 0.0001 { 20. * r.peak.log10() } else { -80. };
                             let db = if level <= -80. { "−∞ dB".to_owned() } else { format!("{level:.1} dB") };
@@ -689,12 +699,99 @@ impl MixerWindow {
             })
     }
 
+    /// The engine inside Windows on the headset or the microphone: putting it there, how it is doing, taking it out.
+    fn engine_tile(&self, i: usize, f: &Frame, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let mic = i == MIC;
+        let device = move |s: &Studio| if mic { s.strips[MIC].source.clone() } else { s.headset.output.clone() };
+        let what = if mic { "the microphone" } else { "headset EQ" };
+        let chosen = device(&f.config.studio);
+        let target = f.devices.iter().find(|d| d.id == chosen).or_else(|| {
+            chosen.is_empty().then(|| likely(&f.devices, mic)).flatten()
+        });
+        let health = &f.engine[mic as usize];
+        let (text, action) = match health {
+            _ if f.setting_up => ("Waiting for Windows. The sound stops for a few seconds.".to_string(), None),
+            Health::Absent => match target {
+                Some(d) => (
+                    format!(
+                        "Set it up once for {}. Windows asks for permission, and the sound stops for a few seconds. \
+                         An app that stays silent afterwards needs a restart.",
+                        d.name
+                    ),
+                    Some(format!("Set up {what}")),
+                ),
+                None if chosen.is_empty() => ("No device found".into(), None),
+                None => ("Connect the device to set it up".into(), None),
+            },
+            Health::Waiting => ("Set up. It starts with the next sound.".into(), None),
+            Health::Working(s) => {
+                let lost = if s.lost_effect { ". The device's own effect could not be started with it" } else { "" };
+                (format!("On, at {} kHz{lost}", s.rate as f32 / 1000.), None)
+            }
+            Health::Outdated => ("On. This version of RustyMix brings a newer engine.".into(), Some("Update".into())),
+            Health::Broken(why) => (format!("Off. {why}."), Some("Set up again".into())),
+        };
+        let target = target.map(|d| d.id.clone());
+        let other = |f: &Frame| {
+            let id = if mic { f.config.studio.headset.output.clone() } else { f.config.studio.strips[MIC].source.clone() };
+            (f.engine[!mic as usize] != Health::Absent).then_some(id)
+        };
+        let (keep, there) = (other(f), *health != Health::Absent && !f.setting_up);
+        let rest = keep.clone();
+        tile(p)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(div().flex_1().min_w_0().text_sm().child(text))
+                    .when_some(action, |el, label| {
+                        el.child(button(format!("engine-{i}"), label, true, p, cx, move |t| {
+                            let Some(id) = target.clone() else { return };
+                            t.change(|c| {
+                                let s = &mut c.studio;
+                                if !mic {
+                                    s.headset.output = id.clone();
+                                    return;
+                                }
+                                // Discord then hears the microphone itself: nothing to send anywhere.
+                                s.strips[MIC].source = id.clone();
+                                s.strips[MIC].output.clear();
+                                s.voice.muted = false;
+                                s.voice.suppression |= !(s.voice.gate || s.voice.compress);
+                            });
+                            crate::setup::request(t.shared.clone(), keep.iter().cloned().chain([id]).collect())
+                        }))
+                    })
+                    .when(there, |el| {
+                        el.child(button(format!("engine-out-{i}"), format!("Remove {what}"), false, p, cx, move |t| {
+                            crate::setup::request(t.shared.clone(), rest.iter().cloned().collect())
+                        }))
+                    }),
+            )
+            .when_some(f.setup_error.clone(), |el, e| el.child(div().text_xs().text_color(p.danger).child(e)))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .when(!mic, |el| {
+                        el.child("Headset").child(div().w(px(280.)).child(self.device_button(HEADSET, false, f, p, cx)))
+                    })
+                    .child(div().flex_1())
+                    .child(toggle("Keep on when RustyMix is closed", f.config.studio.keep_engine, cx, |s, on| s.keep_engine = on)),
+            )
+    }
+
     pub(super) fn mic_page(&self, f: &Frame, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let voice = &f.config.studio.voice;
         let send = &f.config.studio.strips[MIC].output;
+        let engine = f.engine[1] != Health::Absent;
         let native = send == VIRTUAL_MIC;
         let driver = mic_pair(&f.devices);
-        let hint = if native {
+        let hint = if engine {
+            "In Discord, choose this microphone as usual under Voice & Video and turn Discord's own noise suppression off.".into()
+        } else if native {
             match driver {
                 Ok((capture, _)) => format!("Discord → Voice & Video → Input Device → {}", capture.name),
                 Err(reason) => format!("{reason}. Send paused. Check the driver or choose a virtual cable."),
@@ -704,9 +801,8 @@ impl MixerWindow {
         } else if !send.is_empty() {
             "Select the cable’s recording end as your Discord input. Keep this output dedicated to the mic.".into()
         } else {
-            "Discord and other apps still use your microphone directly.".into()
+            "Discord and other apps hear your microphone as it is.".into()
         };
-        let feed = cable(&f.devices);
         let cabled = cable_end(&f.devices, send).is_some();
         let tint = accent(MIC, p);
         v_flex()
@@ -717,37 +813,11 @@ impl MixerWindow {
                     .child(div().text_xl().font_semibold().child("Microphone"))
                     .child(div().flex_1())
                     .child(div().w(px(200.)).child(self.profile_button(MIC, f, p, cx)))
-                    .child(toggle("Mute send", voice.muted, cx, |s, on| s.voice.muted = on)),
+                    .when(!send.is_empty(), |el| {
+                        el.child(toggle("Mute send", voice.muted, cx, |s, on| s.voice.muted = on))
+                    }),
             )
-            .when(send.is_empty(), |el| {
-                let row = tile(p).p_4().flex().items_center().gap_4();
-                el.child(if feed.is_some() {
-                    row.child(div().flex_1().min_w_0().text_sm().child("Clean up your microphone for Discord and other apps."))
-                        .child(button("mic-cable", "Turn on noise cancellation", true, p, cx, |t| {
-                            let devices = t.shared.lock().devices.clone();
-                            t.change(|c| c.studio.send_mic_to_cable(&devices));
-                        }))
-                } else {
-                    row.child(div().flex_1().min_w_0().text_sm().child(
-                        "Discord needs a virtual microphone to receive the cleaned-up sound. VB-CABLE is a free one: \
-                         run its setup as administrator, restart Windows and come back here.",
-                    ))
-                    .child(
-                        div()
-                            .id("get-cable")
-                            .flex_none()
-                            .px_2()
-                            .py_1p5()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .text_xs()
-                            .bg(p.accent)
-                            .text_color(p.accent_text)
-                            .child("Get VB-CABLE")
-                            .on_click(cx.listener(|_, _, _, cx| cx.open_url("https://vb-audio.com/Cable/"))),
-                    )
-                })
-            })
+            .when(send.is_empty() || engine, |el| el.child(self.engine_tile(MIC, f, p, cx)))
             .when_some(
                 f.hardware.clone().filter(|h| h.0 == f.config.studio.strips[MIC].source),
                 |el, (id, level, muted, peak)| {
@@ -788,11 +858,12 @@ impl MixerWindow {
                             .gap_3()
                             .child("Input")
                             .child(div().flex_1().child(self.device_button(MIC, true, f, p, cx)))
-                            .child("Send to")
-                            .child(div().flex_1().child(self.device_button(MIC, false, f, p, cx))),
+                            .when(!engine, |el| {
+                                el.child("Send to").child(div().flex_1().child(self.device_button(MIC, false, f, p, cx)))
+                            }),
                     )
                     .child(div().text_sm().text_color(p.text_secondary).child(hint))
-                    .when(cabled || native && driver.is_ok(), |el| {
+                    .when(!engine && (cabled || native && driver.is_ok()), |el| {
                         el.child(
                             h_flex()
                                 .gap_3()
@@ -804,7 +875,7 @@ impl MixerWindow {
                                 })),
                         )
                     })
-                    .child(h_flex().gap_4().child(self.param(1, f, tint)).child(self.param(11, f, tint)).child(button(
+                    .child(h_flex().gap_4().when(!engine, |el| el.child(self.param(1, f, tint))).child(self.param(11, f, tint)).child(button(
                         "test-mic",
                         if f.monitor { "Stop test" } else { "Test for 10s" },
                         f.monitor,
@@ -828,7 +899,7 @@ impl MixerWindow {
                         })
                     })))
                     .child(div().text_xs().text_color(p.text_secondary).child(
-                        "Test temporarily replaces the send with playback on your Windows default output. Use headphones.",
+                        "The test plays your microphone on the Windows default output. Use headphones.",
                     ))
                     .child(div().text_sm().text_color(tint).child(if voice.muted {
                         "Send muted".into()
@@ -844,7 +915,7 @@ impl MixerWindow {
                     .flex()
                     .items_center()
                     .gap_4()
-                    .child(toggle("RNNoise suppression", voice.suppression, cx, |s, on| s.voice.suppression = on))
+                    .child(toggle("Noise cancellation", voice.suppression, cx, |s, on| s.voice.suppression = on))
                     .child(self.param(8, f, tint)),
             )
             .child(
@@ -919,7 +990,7 @@ impl MixerWindow {
                 .child(div().flex_1().min_w_0().text_sm().truncate().child(name.clone()));
             if let Some(eq) = eq {
                 let favorite = s.favorites.contains(&name);
-                let active = s.strips[i].eq == eq && !s.strips[i].bypass;
+                let active = s.strip(i).eq == eq && !s.strip(i).bypass;
                 row = row
                     .child(div().w(px(148.)).h(px(34.)).child(graph(&eq, accent(i, p), p)))
                     .child(button(format!("fav-{j}"), if favorite { "★" } else { "☆" }, favorite, p, cx, move |t| {
@@ -937,8 +1008,9 @@ impl MixerWindow {
                         cx,
                         move |t| {
                             t.change(|c| {
-                                c.studio.strips[i].eq = eq.clone();
-                                c.studio.strips[i].bypass = false
+                                let strip = c.studio.strip_mut(i);
+                                strip.eq = eq.clone();
+                                strip.bypass = false
                             });
                             t.page = Page::Equalizer;
                         },

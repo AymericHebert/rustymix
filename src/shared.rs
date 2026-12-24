@@ -87,6 +87,21 @@ pub struct StreamRow {
     pub state: String,
 }
 
+/// How the engine inside Windows (see `setup`) is doing on a device.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Health {
+    #[default]
+    Absent,
+    /// In place, but nothing has used the device since.
+    Waiting,
+    Working(rustymix_sound::place::Status),
+    /// It does its work, but this version of the app brings a newer one.
+    Outdated,
+    /// Something else, such as a Windows or driver update, has undone the setup.
+    Broken(&'static str),
+}
+
 pub enum MicChange {
     Level(f32),
     Mute(bool),
@@ -97,6 +112,13 @@ pub struct State {
     pub mic_request: Option<(String, MicChange)>,
     pub hardware: Option<(String, f32, bool, f32)>,
     pub devices: Vec<crate::studio::Device>,
+    /// The engine on the chosen headset and on the chosen microphone.
+    pub engine: [Health; 2],
+    /// Windows is being asked to put the engine in place or take it out, and why that failed the last time.
+    pub setting_up: bool,
+    pub setup_error: Option<String>,
+    /// Everything opened before then is dead.
+    pub audio_restarted: bool,
     pub status: [String; 5],
     pub streams: [Vec<StreamRow>; 4],
     pub mic_peak: f32,
@@ -152,7 +174,7 @@ pub fn config_path() -> Option<PathBuf> {
 pub fn load_config() -> Config {
     let Some(path) = config_path() else { return Config::default() };
     match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Config::updated).unwrap_or_else(|e| {
             log::warn!("{}: {e}; starting from the defaults", path.display());
             Config::default()
         }),

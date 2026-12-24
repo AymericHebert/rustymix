@@ -219,6 +219,9 @@ impl Render for DragPreview {
 /// What the window draws, copied out of `Shared` once per frame.
 struct Frame {
     devices: Vec<crate::studio::Device>,
+    engine: [crate::shared::Health; 2],
+    setting_up: bool,
+    setup_error: Option<String>,
     status: [String; 5],
     streams: [Vec<crate::shared::StreamRow>; 4],
     mic_peak: f32,
@@ -517,6 +520,9 @@ impl MixerWindow {
         Frame {
             hardware: s.hardware.clone(),
             devices: s.devices.clone(),
+            engine: s.engine.clone(),
+            setting_up: s.setting_up,
+            setup_error: s.setup_error.clone(),
             status: s.status.clone(),
             streams: s.streams.clone(),
             mic_peak: s.mic_peak,

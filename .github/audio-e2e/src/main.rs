@@ -1,13 +1,12 @@
-//! Runs the real rustymix.exe on Windows with test apps playing, and measures what reaches the output device.
-//! CI only: `audio-e2e path\to\rustymix.exe`. It ends rustymix the hard way several times.
+//! Puts RustyMix's engine into Windows' own audio, plays through two virtual cables and measures what comes out: one cable
+//! stands for the headset, heard at its recording end, the other for the microphone, recorded as Discord would.
+//! CI only, as administrator: `audio-e2e path\to\rustymix.exe`. It restarts Windows' audio several times.
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{StructuredStorage::*, *};
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SendMessageW, WM_ENDSESSION};
 use windows::core::*;
 
 const TAU: f64 = std::f64::consts::TAU;
@@ -32,10 +31,16 @@ fn devices(flow: EDataFlow) -> Result<Vec<(String, String, IMMDevice)>> {
             .collect()
     }
 }
-fn open(d: &IMMDevice, flags: u32) -> Result<IAudioClient> {
+fn open(d: &IMMDevice, call: bool) -> Result<IAudioClient> {
     unsafe {
-        let c: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
-        c.Initialize(AUDCLNT_SHAREMODE_SHARED, flags | CONV, 10_000_000, 0, &fmt(), None)?;
+        let c: IAudioClient2 = d.Activate(CLSCTX_ALL, None)?;
+        if call {
+            let mut p = AudioClientProperties { cbSize: size_of::<AudioClientProperties>() as u32, ..Default::default() };
+            p.eCategory = AudioCategory_Communications;
+            c.SetClientProperties(&p)?;
+        }
+        let c: IAudioClient = c.cast()?;
+        c.Initialize(AUDCLNT_SHAREMODE_SHARED, CONV, 10_000_000, 0, &fmt(), None)?;
         Ok(c)
     }
 }
@@ -76,18 +81,6 @@ impl Ear {
 impl Drop for Ear {
     fn drop(&mut self) {
         let _ = unsafe { self.0.Stop() };
-    }
-}
-
-/// How many programs record from `d` right now.
-fn recorders(d: &IMMDevice) -> Result<usize> {
-    unsafe {
-        let list = d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
-        let mut n = 0;
-        for i in 0..list.GetCount()? {
-            n += (list.GetSession(i)?.GetState()? == AudioSessionStateActive) as usize;
-        }
-        Ok(n)
     }
 }
 
@@ -172,7 +165,10 @@ struct Lab {
     dir: PathBuf,
     mixer: PathBuf,
     failed: Vec<String>,
+    /// The endpoint IDs of the headset, its recording end, the microphone and the end to play into it.
+    ends: [String; 4],
 }
+const TONES: [f64; 2] = [1000., 10000.];
 impl Lab {
     fn app(&self, name: &str, id: &str, kind: &str, hz: f64) -> Kid {
         let exe = self.dir.join(name);
@@ -181,17 +177,17 @@ impl Lab {
         }
         Kid(Command::new(exe).args(["play", id, kind, &hz.to_string()]).spawn().unwrap())
     }
-    /// `cut`: the Game strip's gain at 1 kHz.
-    fn mixer(&self, cut: f64, mic: (&str, &str, bool)) -> Kid {
+    /// Runs RustyMix with a headset EQ of `cut` dB at 1 kHz.
+    fn mixer(&self, cut: f64, clean: bool) -> Kid {
         let bands: Vec<_> = [32., 64., 125., 250., 500., 1000., 2000., 4000., 8000., 16000.]
             .iter()
             .map(|hz| format!(r#"{{"kind":"Peak","hz":{hz:.1},"db":{:.1},"q":1.0}}"#, if *hz == 1000. { cut } else { 0. }))
             .collect();
         let config = format!(
-            r#"{{"start_with_windows":false,"start_hidden":true,"assign":{{"game.exe":"Game","chat.exe":"Chat"}},
-            "studio":{{"strips":[{{"eq":{{"name":"T","bands":[{}],"preamp":0.0}}}},{{}},{{}},{{}},{{"source":{:?},"output":{:?}}}],
-            "voice":{{"suppression":{},"strength":1.0}}}}}}"#,
-            bands.join(","), mic.0, mic.1, mic.2
+            r#"{{"start_with_windows":false,"start_hidden":true,
+            "studio":{{"headset":{{"output":{:?},"eq":{{"name":"T","bands":[{}],"preamp":0.0}}}},
+            "strips":[{{}},{{}},{{}},{{}},{{"source":{:?}}}],"voice":{{"suppression":{clean},"strength":1.0}}}}}}"#,
+            self.ends[0], bands.join(","), self.ends[2],
         );
         std::fs::write(self.dir.join("config.json"), config).unwrap();
         let log = std::fs::File::options().create(true).append(true).open(self.dir.join("log.txt")).unwrap();
@@ -204,8 +200,77 @@ impl Lab {
             .stderr(log)
             .spawn()
             .unwrap();
-        sleep(5000);
+        sleep(4000);
         Kid(kid)
+    }
+    /// What the app has done as administrator: gives exactly these devices the engine.
+    fn engine(&mut self, on: &[usize]) {
+        let guids = on.iter().map(|i| self.ends[*i].rsplit('.').next().unwrap());
+        let t = Instant::now();
+        let code = Command::new(&self.mixer).arg("--engine").args(guids).status().unwrap().code();
+        println!("     setup took {:.1} s", t.elapsed().as_secs_f64());
+        self.check("setup exit code", code.unwrap_or(-1) as f64, 0. ..=0.);
+    }
+    fn end(&self, i: usize, flow: EDataFlow) -> Result<IMMDevice> {
+        Ok(devices(flow)?.into_iter().find(|d| d.0 == self.ends[i]).expect("device").2)
+    }
+    /// The two tones as they come out of the headset, and what else does.
+    fn hear(&self) -> Result<([f64; 2], f64)> {
+        let apps = [self.app("game.exe", &self.ends[0], "tone", TONES[0]), self.app("chat.exe", &self.ends[0], "tone", TONES[1])];
+        let ear = Ear::new(open(&self.end(1, eCapture)?, false)?)?;
+        sleep(2000);
+        let sound = ear.listen(2000)?;
+        apps.into_iter().for_each(Kid::kill);
+        Ok(analyse(&sound, TONES))
+    }
+    /// The level of a fan as a program hears it from the microphone.
+    fn fan(&self, call: bool) -> Result<f64> {
+        let fan = self.app("fan.exe", &self.ends[3], "noise", 0.);
+        let ear = Ear::new(open(&self.end(2, eCapture)?, call)?)?;
+        sleep(4000);
+        let sound = ear.listen(2000)?;
+        fan.kill();
+        Ok(rms(&sound))
+    }
+    /// How long after an app plays a click it is heard, in ms (the middle of several, over three starts).
+    fn delay(&self) -> Result<f64> {
+        let mut all = Vec::new();
+        for _ in 0..3 {
+            let app = self.app("click.exe", &self.ends[0], "clicks", 0.);
+            let ear = Ear::new(open(&self.end(1, eCapture)?, false)?)?;
+            sleep(1000);
+            ear.packets()?;
+            let mut last = f64::MIN;
+            for _ in 0..100 {
+                sleep(20);
+                let start: Option<f64> = std::fs::read_to_string(self.dir.join("clicks")).ok().and_then(|s| s.parse().ok());
+                for (at, s) in ear.packets()? {
+                    for (i, x) in s.iter().enumerate() {
+                        let t = at as f64 / 10_000. + i as f64 / 48.;
+                        if x.abs() > 0.2 && t - last > 100. {
+                            last = t;
+                            all.extend(start.map(|start| (t - start + 100.).rem_euclid(500.) - 100.));
+                        }
+                    }
+                }
+            }
+            app.kill();
+        }
+        println!("     clicks heard after {all:.1?}");
+        all.sort_by(f64::total_cmp);
+        Ok(all.get(all.len() / 2).copied().unwrap_or(f64::NAN))
+    }
+    /// Everything about the two devices that the setup may touch, as the registry has it.
+    fn registry(&self) -> String {
+        let base = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion";
+        let guid = |i: usize| self.ends[i].rsplit('.').next().unwrap();
+        let effects = |flow, i| format!(r"{base}\MMDevices\Audio\{flow}\{}\FxProperties", guid(i));
+        [effects("Render", 0), effects("Capture", 2), format!(r"{base}\Audio")]
+            .map(|key| {
+                let out = Command::new("reg").args(["query", &key]).output().unwrap();
+                String::from_utf8_lossy(&out.stdout).into_owned()
+            })
+            .concat()
     }
     fn check(&mut self, what: &str, got: f64, want: std::ops::RangeInclusive<f64>) {
         let ok = want.contains(&got);
@@ -214,28 +279,6 @@ impl Lab {
             self.failed.push(what.into());
         }
     }
-}
-/// How long after an app plays a click it is heard, in ms (middle of several).
-fn delay(lab: &Lab, ear: &Ear) -> Result<f64> {
-    ear.packets()?;
-    let mut heard = Vec::new();
-    let mut last = f64::MIN;
-    for _ in 0..200 {
-        sleep(20);
-        let start: Option<f64> = std::fs::read_to_string(lab.dir.join("clicks")).ok().and_then(|s| s.parse().ok());
-        for (at, s) in ear.packets()? {
-            for (i, x) in s.iter().enumerate() {
-                let t = at as f64 / 10_000. + i as f64 / 48.;
-                if x.abs() > 0.2 && t - last > 100. {
-                    last = t;
-                    heard.extend(start.map(|start| (t - start + 100.).rem_euclid(500.) - 100.));
-                }
-            }
-        }
-    }
-    println!("     clicks heard after {heard:.1?}");
-    heard.sort_by(f64::total_cmp);
-    Ok(heard.get(heard.len() / 2).copied().unwrap_or(f64::NAN))
 }
 
 fn main() -> Result<()> {
@@ -247,112 +290,88 @@ fn main() -> Result<()> {
     let dir = std::env::temp_dir().join("rustymix-e2e");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let mut lab = Lab { dir, mixer: Path::new(&args[1]).canonicalize().unwrap(), failed: vec![] };
-    let e: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
-    let out = unsafe { e.GetDefaultAudioEndpoint(eRender, eConsole)? };
-    let id = unsafe { out.GetId()?.to_string()? };
-    for (flow, name) in [(eRender, "out"), (eCapture, "in ")] {
-        for d in devices(flow)? {
-            println!("{name} {}{}", d.1, if d.0 == id { "  (default)" } else { "" });
-        }
-    }
-    let off = ("", "", false);
-    let ear = Ear::new(open(&out, AUDCLNT_STREAMFLAGS_LOOPBACK)?)?;
-    let tones = [1000., 3000.];
 
-    println!("\n# EQ on Game only, both apps on one device");
-    let mut game = lab.app("game.exe", &id, "tone", 1000.);
-    let chat = lab.app("chat.exe", &id, "tone", 3000.);
-    sleep(2000);
-    let ([g0, c0], n0) = analyse(&ear.listen(2000)?, tones);
-    println!("     without rustymix: game {g0:.2} dB, chat {c0:.2} dB, rest {n0:.1} dB");
-    let mixer = lab.mixer(-12., off);
-    let ([g, c], n) = analyse(&ear.listen(3000)?, tones);
-    lab.check("game change, dB", g - g0, -12.3..=-11.7);
-    lab.check("chat change, dB", c - c0, -0.1..=0.1);
-    lab.check("dropouts and noise, dB", n, -200. ..=-55.);
-
-    println!("\n# killed: the watcher gives the sound back");
-    mixer.kill();
-    sleep(1500);
-    let ([g, _], _) = analyse(&ear.listen(1000)?, tones);
-    lab.check("game change, dB", g - g0, -0.1..=0.1);
-
-    println!("\n# the app closes while processed, rustymix is gone when it returns");
-    let mixer = lab.mixer(-12., off);
-    let ([g, _], _) = analyse(&ear.listen(1000)?, tones);
-    lab.check("game change, dB", g - g0, -12.3..=-11.7);
-    game.kill();
-    sleep(2500);
-    mixer.kill();
-    sleep(1000);
-    game = lab.app("game.exe", &id, "tone", 1000.);
-    sleep(1500);
-    let ([g, _], _) = analyse(&ear.listen(1000)?, tones);
-    lab.check("game change, dB", g - g0, -0.1..=0.1);
-
-    println!("\n# Windows signs out");
-    let mixer = lab.mixer(-12., off);
-    let ([g, _], _) = analyse(&ear.listen(1000)?, tones);
-    lab.check("game change, dB", g - g0, -12.3..=-11.7);
-    unsafe {
-        let window = FindWindowW(w!("rustymix-session-end"), None)?;
-        SendMessageW(window, WM_ENDSESSION, Some(WPARAM(1)), Some(LPARAM(0)));
-    }
-    sleep(300);
-    let ([g, _], _) = analyse(&ear.listen(1000)?, tones);
-    lab.check("game change, dB", g - g0, -0.1..=0.1);
-    mixer.kill();
-    game.kill();
-    chat.kill();
-
-    println!("\n# added delay");
-    let game = lab.app("game.exe", &id, "clicks", 0.);
-    sleep(1500);
-    let mut added = Vec::new();
-    for _ in 0..3 {
-        let direct = delay(&lab, &ear)?;
-        let mixer = lab.mixer(-1., off);
-        let through = delay(&lab, &ear)?;
-        mixer.kill();
-        sleep(1000);
-        println!("     added {:.1} ms", through - direct);
-        added.push(through - direct);
-    }
-    let worst = added.into_iter().fold(0., f64::max);
-    // About 51 ms, or one or two of Windows' 10 ms cycles more, depending on where in the cycle each stream happens to start.
-    lab.check("most added delay of three starts, ms", worst, 0. ..=75.);
-    game.kill();
-
-    println!("\n# microphone: noise into one cable, through rustymix into the other, recorded there as Discord would");
-    let (plays, records) = (devices(eRender)?, devices(eCapture)?);
-    let end = |name: &str| Some(name.split_once(" (")?.1.to_string());
-    let cables = |list: Vec<(String, String, IMMDevice)>| {
-        list.into_iter().filter(|d| d.1.contains("VB-Audio") && !d.1.contains("16")).collect::<Vec<_>>()
+    let cables = |flow| -> Result<Vec<(String, String)>> {
+        let all = devices(flow)?;
+        all.iter().for_each(|d| println!("{} {}", if flow == eRender { "out" } else { "in " }, d.1));
+        Ok(all.into_iter().filter(|d| d.1.contains("VB-Audio") && !d.1.contains("16")).map(|d| (d.0, d.1)).collect())
     };
-    let (plays, records) = (cables(plays), cables(records));
-    let room = plays.iter().find(|d| d.0 == id);
-    let send = plays.iter().find(|d| d.0 != id);
-    if let (Some(room), Some(send)) = (room, send) {
-        let recording = |p: &(String, String, IMMDevice)| records.iter().find(|d| end(&d.1) == end(&p.1)).expect("recording end");
-        let (mic, discord) = (recording(room), recording(send));
-        let noise = lab.app("room.exe", &room.0, "noise", 0.);
-        let mut level = [0.; 2];
-        for (i, clean) in [false, true].into_iter().enumerate() {
-            let mixer = lab.mixer(0., (&mic.0, &send.0, clean));
-            lab.check("microphone open with nobody listening", recorders(&mic.2)? as f64, 0. ..=0.);
-            let ear = Ear::new(open(&discord.2, 0)?)?;
-            sleep(3000);
-            lab.check("microphone open with Discord listening", recorders(&mic.2)? as f64, 1. ..=1.);
-            level[i] = rms(&ear.listen(2000)?);
-            mixer.kill();
-        }
-        noise.kill();
-        lab.check("noise as Discord hears it, dB", level[0], -45. ..=-25.);
-        lab.check("change with noise cancellation, dB", level[1] - level[0], -200. ..=-12.);
-    } else {
-        println!("skipped: needs two cables");
+    let (plays, records) = (cables(eRender)?, cables(eCapture)?);
+    let cable = |usual: bool| {
+        let end = |list: &[(String, String)]| {
+            list.iter().find(|d| d.1.contains("VB-Audio Virtual Cable") == usual).expect("two cables").0.clone()
+        };
+        (end(&plays), end(&records))
+    };
+    let ((headset, ear), (voice, mic)) = (cable(true), cable(false));
+    let mut lab = Lab { dir, mixer: Path::new(&args[1]).canonicalize().unwrap(), failed: vec![], ends: [headset, ear, mic, voice] };
+    // The engine writes down what Windows asks of it if this exists.
+    let data = Path::new(r"C:\ProgramData\RustyMix\engine");
+    std::fs::create_dir_all(data).unwrap();
+    std::fs::write(data.join("engine.log"), "").unwrap();
+
+    println!("\n# as it is");
+    let before = lab.registry();
+    println!("{before}");
+    let ([g0, c0], n0) = lab.hear()?;
+    let (delay0, fan0) = (lab.delay()?, lab.fan(false)?);
+    println!("     1 kHz {g0:.2} dB, 10 kHz {c0:.2} dB, rest {n0:.1} dB, delay {delay0:.1} ms, fan {fan0:.1} dB");
+
+    println!("\n# the engine on both, with RustyMix never run");
+    lab.engine(&[0, 2]);
+    let ([g, c], _) = lab.hear()?;
+    lab.check("1 kHz change, dB", g - g0, -0.1..=0.1);
+    lab.check("10 kHz change, dB", c - c0, -0.1..=0.1);
+    let fan = lab.fan(false)?;
+    lab.check("fan change, dB", fan - fan0, -2. ..=2.);
+
+    println!("\n# headset EQ and noise cancellation");
+    let mixer = lab.mixer(-12., true);
+    let ([g, c], n) = lab.hear()?;
+    lab.check("1 kHz change, dB", g - g0, -12.1..=-11.9);
+    lab.check("10 kHz change, dB", c - c0, -0.3..=0.1);
+    lab.check("dropouts and noise, dB", n, -200. ..=-55.);
+    for call in [false, true] {
+        let fan = lab.fan(call)?;
+        lab.check(if call { "fan change in a call, dB" } else { "fan change, dB" }, fan - fan0, -200. ..=-12.);
     }
+    let delay = lab.delay()?;
+    lab.check("added delay, ms", delay - delay0, -11. ..=11.);
+    mixer.kill();
+
+    println!("\n# RustyMix is gone, the EQ stays");
+    let ([g, _], _) = lab.hear()?;
+    lab.check("1 kHz change, dB", g - g0, -12.1..=-11.9);
+
+    println!("\n# other settings");
+    let mixer = lab.mixer(6., false);
+    let ([g, _], _) = lab.hear()?;
+    lab.check("1 kHz change, dB", g - g0, 5.9..=6.1);
+    let fan = lab.fan(false)?;
+    lab.check("fan change, dB", fan - fan0, -2. ..=2.);
+    println!("{}", std::fs::read_to_string(data.join("engine.log")).unwrap_or_default());
+    for f in std::fs::read_dir(data.join("status")).into_iter().flatten().flatten() {
+        println!("     {}", std::fs::read_to_string(f.path()).unwrap_or_default());
+    }
+
+    println!("\n# off the microphone again, while the headset keeps it");
+    lab.engine(&[0]);
+    let ([g, _], _) = lab.hear()?;
+    lab.check("1 kHz change, dB", g - g0, 5.9..=6.1);
+    mixer.kill();
+
+    println!("\n# all removed");
+    lab.engine(&[]);
+    let ([g, c], _) = lab.hear()?;
+    lab.check("1 kHz change, dB", g - g0, -0.1..=0.1);
+    lab.check("10 kHz change, dB", c - c0, -0.1..=0.1);
+    let after = lab.registry();
+    if after != before {
+        println!("{after}");
+    }
+    lab.check("registry changed", (after != before) as u8 as f64, 0. ..=0.);
+    let left = [r"C:\Program Files\RustyMix", r"C:\ProgramData\RustyMix"].iter().filter(|p| Path::new(p).exists()).count();
+    lab.check("folders left", left as f64, 0. ..=0.);
 
     println!("\n{}", std::fs::read_to_string(lab.dir.join("log.txt")).unwrap_or_default());
     if lab.failed.is_empty() {

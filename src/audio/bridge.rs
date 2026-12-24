@@ -1,6 +1,5 @@
 //! WASAPI shared-mode stereo bridge. Category sources are dedicated render endpoints
 //! captured in loopback mode. Microphone capture is opt-in and uses a capture endpoint.
-use super::veil::{self, CUT};
 use crate::dsp::{Processor, SAMPLES, splice};
 use crate::studio::{MIC, Patch, Strip, Voice};
 use std::{
@@ -15,8 +14,6 @@ use windows::core::{HSTRING, Owned, Result, w};
 
 /// Stereo samples of silence put ahead of the sound, 10 ms, to ride out uneven delivery.
 const PRIME: usize = SAMPLES;
-/// How much sound, in frames, a veiled app may still deliver at full level before giving up on it: 4 s.
-const PATIENCE: u32 = 4 * 48000;
 
 struct Control {
     strip: Strip,
@@ -24,8 +21,6 @@ struct Control {
     ready: bool,
     stop: bool,
     audible: bool,
-    /// Trying again would end the same way.
-    hopeless: bool,
     peak: f32,
     error: Option<String>,
 }
@@ -46,7 +41,6 @@ impl Bridge {
     pub fn new(i: usize, patch: Patch, strip: &Strip, voice: &Voice) -> Self {
         Self::start(i, patch, strip, voice, None)
     }
-    /// `patch.from` empty: the copy replaces the app where it plays (see [`veil`]) instead of coming off a bus.
     pub fn for_app(i: usize, patch: Patch, strip: &Strip, pid: u32) -> Self {
         Self::start(i, patch, strip, &Voice::default(), Some(pid))
     }
@@ -57,7 +51,6 @@ impl Bridge {
             ready: false,
             stop: false,
             audible: pid.is_none(),
-            hopeless: false,
             peak: 0.,
             error: None,
         }));
@@ -74,10 +67,7 @@ impl Bridge {
             });
             if let Err(e) = result {
                 let mut p = params.lock().unwrap();
-                p.hopeless = e.code() == NOT_VEILED;
-                p.error = Some(if p.hopeless {
-                    "This app cannot be processed".into()
-                } else if i == MIC && e.code() == windows::Win32::Foundation::E_ACCESSDENIED {
+                p.error = Some(if i == MIC && e.code() == windows::Win32::Foundation::E_ACCESSDENIED {
                     "Allow desktop apps under Windows Settings → Privacy → Microphone".into()
                 } else {
                     format!("Audio stream unavailable ({:08X})", e.code().0)
@@ -93,9 +83,6 @@ impl Bridge {
     }
     pub fn failed(&self) -> bool {
         self.control.lock().unwrap().error.is_some()
-    }
-    pub fn hopeless(&self) -> bool {
-        self.control.lock().unwrap().hopeless
     }
     pub fn app_update(&self, strip: &Strip) -> (bool, f32, Option<String>) {
         let mut c = self.control.lock().unwrap();
@@ -113,9 +100,6 @@ impl Bridge {
         (c.ready, std::mem::take(&mut c.peak), c.error.clone())
     }
 }
-
-/// The copy never showed the cut: this build of Windows, or this app, cannot be processed in place.
-pub const NOT_VEILED: windows::core::HRESULT = windows::core::HRESULT(0xA0520001u32 as i32);
 
 fn stream(patch: &Patch, mic: bool, params: &Mutex<Control>, pid: Option<u32>) -> Result<()> {
     // SAFETY: all COM interfaces and WASAPI packets stay on their creating thread.
@@ -171,10 +155,6 @@ fn stream(patch: &Patch, mic: bool, params: &Mutex<Control>, pid: Option<u32>) -
         let capture: IAudioCaptureClient = input.GetService()?;
         let render = output.as_ref().map(|o| o.GetService::<IAudioRenderClient>()).transpose()?;
         let capacity = output.as_ref().map(|o| o.GetBufferSize()).transpose()?.unwrap_or(0);
-        // Undo the veil's cut, but only on sound that has been through it.
-        let insert = pid.is_some() && patch.from.is_empty();
-        let mut exposed = 0;
-        let mut hold = 0;
         let mut processor = Processor::default();
         let mut queue = VecDeque::<f32>::with_capacity(8 * SAMPLES);
         let mut block = [0.; SAMPLES];
@@ -220,26 +200,8 @@ fn stream(patch: &Patch, mic: bool, params: &Mutex<Control>, pid: Option<u32>) -
                 let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null();
                 let sample = |j: usize| if silent { 0. } else { data.cast::<f32>().add(j).read_unaligned() };
                 let count = frames as usize * 2;
-                let mut lift = 1.;
-                if insert {
-                    let loudest = (0..count).fold(0f32, |m, j| m.max(sample(j).abs()));
-                    if !veil::is_veiled(loudest) {
-                        // The app itself is heard here: say nothing, and nothing just after while Windows ramps the volume.
-                        hold = 3;
-                        exposed = if audible { exposed + frames } else { 0 };
-                        if exposed > PATIENCE {
-                            capture.ReleaseBuffer(frames)?;
-                            return Err(windows::core::Error::from_hresult(NOT_VEILED));
-                        }
-                    } else if hold > 0 {
-                        hold -= 1;
-                    } else {
-                        exposed = 0;
-                    }
-                    lift = if hold > 0 { 0. } else { 1. / CUT };
-                }
                 for j in 0..count {
-                    block[used] = sample(j) * lift;
+                    block[used] = sample(j);
                     used += 1;
                     if used == SAMPLES {
                         processor.process(&mut block, &strip, mic.then_some(&voice));

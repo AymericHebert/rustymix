@@ -1,13 +1,14 @@
-//! Stateful stereo processing at 48 kHz. One processor per bridge, never shared between routes.
+//! The processing itself. State belongs to one stream of sound and is never shared.
 mod steady;
 
-use crate::studio::{Band, Filter, Strip, Voice};
+use crate::{Band, Filter, Strip, Voice};
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
 
 pub const FRAMES: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
 pub const SAMPLES: usize = 2 * FRAMES;
-const RATE: f64 = 48000.;
+pub const RATE: f64 = 48000.;
+pub const MAX_CHANNELS: usize = 8;
 fn gain(db: f32) -> f32 {
     10f32.powf(db / 20.)
 }
@@ -17,8 +18,16 @@ fn gain(db: f32) -> f32 {
 pub struct Coeff([f64; 5]);
 impl Coeff {
     pub fn new(b: Band) -> Self {
+        Self::at(b, RATE)
+    }
+    pub fn at(b: Band, rate: f64) -> Self {
+        let top = 0.49 * rate;
+        // A slow microphone has no sound where this band is.
+        if b.hz as f64 > top && b.kind != Filter::LowShelf {
+            return Self([1., 0., 0., 0., 0.]);
+        }
         let a = 10f64.powf(b.db.clamp(-24., 24.) as f64 / 40.);
-        let (sn, c) = (TAU * b.hz.clamp(20., 20000.) as f64 / RATE).sin_cos();
+        let (sn, c) = (TAU * (b.hz.clamp(20., 20000.) as f64).min(top) / rate).sin_cos();
         let alpha = sn / (2. * b.q.clamp(0.1, 20.) as f64);
         let s = 2. * a.sqrt() * alpha;
         let (u, v) = (a + 1., a - 1.);
@@ -60,17 +69,154 @@ impl Coeff {
     }
 }
 
-#[derive(Default)]
-pub struct Processor {
-    history: [[[f64; 2]; 10]; 2],
+/// EQ, stereo width, gate, compressor and limiter, at any rate and for up to [`MAX_CHANNELS`] channels.
+#[derive(Clone)]
+pub struct Shaper {
+    rate: f64,
+    channels: usize,
+    history: [[[f64; 2]; 10]; MAX_CHANNELS],
     bands: Option<[Band; 10]>,
     filters: [Coeff; 10],
     active: usize,
-    noise: Option<(steady::Steady, Box<nnnoiseless::DenoiseState<'static>>)>,
-    dry: Vec<f32>,
     envelope: f32,
     gate: f32,
-    limit: Option<f32>,
+    limit: f32,
+}
+
+impl Shaper {
+    pub fn new(rate: f64, channels: usize) -> Self {
+        Self {
+            rate,
+            channels: channels.clamp(1, MAX_CHANNELS),
+            history: Default::default(),
+            bands: None,
+            filters: Default::default(),
+            active: 0,
+            envelope: 0.,
+            gate: 0.,
+            limit: 1.,
+        }
+    }
+
+    pub fn process(&mut self, pcm: &mut [f32], strip: &Strip, mic: Option<&Voice>) {
+        if mic.is_some_and(|v| v.muted) {
+            pcm.fill(0.);
+            return;
+        }
+        // Compile filters only on edits and keep flat bands out of the per-sample loop.
+        let bands = (!strip.bypass).then_some(strip.eq.bands);
+        if self.bands != bands {
+            // While a slider is dragged the same filters stay in use: keep their history, or every step clicks.
+            let used = |b: Option<[Band; 10]>| b.map_or([false; 10], |b| b.map(|b| b.db != 0.));
+            if used(self.bands) != used(bands) {
+                self.history = Default::default();
+            }
+            self.bands = bands;
+            self.active = 0;
+            if let Some(bands) = bands {
+                for b in bands.into_iter().filter(|b| b.db != 0.) {
+                    self.filters[self.active] = Coeff::at(b, self.rate);
+                    self.active += 1;
+                }
+            }
+        }
+        // The speeds below are per sample at 48 kHz.
+        let pace = (RATE / self.rate) as f32;
+        let fall = 0.9998f32.powf(pace);
+        let eq = &self.filters[..self.active];
+        let scale = gain(strip.boost.clamp(0., 12.) + if strip.bypass { 0. } else { strip.eq.preamp.clamp(-30., 12.) })
+            * mic.map_or(1., |m| m.volume.clamp(0., 1.));
+        let gate = mic.filter(|v| v.gate).map(|v| gain(v.threshold.clamp(-80., 0.)));
+        let ratio = mic.filter(|v| v.compress).map(|v| v.ratio.clamp(1., 12.)).unwrap_or(if strip.smart { 3. } else { 1. });
+        for frame in pcm.chunks_exact_mut(self.channels) {
+            for (x, history) in frame.iter_mut().zip(&mut self.history) {
+                let mut y = if x.is_finite() { *x as f64 } else { 0. };
+                for (c, z) in eq.iter().zip(history) {
+                    y = c.run(y, z)
+                }
+                *x = y as f32 * scale;
+            }
+            if let [left, right] = frame {
+                let side = (*left - *right) * 0.5 * strip.width.clamp(-1., 1.);
+                *left += side;
+                *right -= side;
+            }
+            let peak = frame.iter().fold(0f32, |m, x| m.max(x.abs()));
+            self.envelope = peak.max(self.envelope * fall);
+            self.gate = match gate {
+                None => 1.,
+                Some(t) if self.envelope >= t => (self.gate + 0.005 * pace).min(1.),
+                Some(_) => (self.gate - 0.001 * pace).max(0.),
+            };
+            let compression =
+                if ratio > 1. && self.envelope > 0.2 { (self.envelope / 0.2).powf(1. / ratio - 1.) } else { 1. };
+            // Turn peaks past full scale down instead of clipping them. Sound that stays below is untouched.
+            let peak = peak * compression * self.gate;
+            let limit = (self.limit + (1. - self.limit) * 0.0002 * pace).min(1. / peak.max(1.));
+            self.limit = if limit > 0.99999 { 1. } else { limit };
+            for x in frame {
+                *x = (*x * compression * self.gate * limit).clamp(-1., 1.)
+            }
+        }
+        // What is left ringing after the sound ends would shrink to numbers a processor is very slow with.
+        for z in self.history.as_flattened_mut().as_flattened_mut() {
+            if z.abs() < 1e-30 {
+                *z = 0.
+            }
+        }
+    }
+}
+
+/// Takes noise out of a voice, [`FRAMES`] samples at a time at 48 kHz. The result is two such blocks late.
+pub struct Denoiser {
+    steady: steady::Steady,
+    voice: Box<nnnoiseless::DenoiseState<'static>>,
+    dry: [f32; 2 * FRAMES],
+}
+impl Default for Denoiser {
+    fn default() -> Self {
+        Self { steady: steady::Steady::new(), voice: nnnoiseless::DenoiseState::new(), dry: [0.; 2 * FRAMES] }
+    }
+}
+impl Denoiser {
+    pub fn process(&mut self, pcm: &mut [f32; FRAMES], strength: f32) {
+        let input = pcm.map(|x| if x.is_finite() { x * 32768. } else { 0. });
+        let (mut quiet, mut wet) = (input, [0.; FRAMES]);
+        self.steady.process(&mut quiet);
+        self.voice.process_frame(&mut wet, &quiet);
+        // Each stage delays the wet signal by one block.
+        for (i, x) in pcm.iter_mut().enumerate() {
+            *x = (self.dry[i] + strength.clamp(0., 1.) * (wet[i] - self.dry[i])) / 32768.;
+        }
+        self.dry.copy_within(FRAMES.., 0);
+        self.dry[FRAMES..].copy_from_slice(&input);
+    }
+}
+
+/// All of it for a stereo stream at 48 kHz in blocks of [`FRAMES`], as the bridges carry.
+pub struct Processor {
+    noise: Option<Denoiser>,
+    shaper: Shaper,
+}
+impl Default for Processor {
+    fn default() -> Self {
+        Self { noise: None, shaper: Shaper::new(RATE, 2) }
+    }
+}
+impl Processor {
+    pub fn process(&mut self, pcm: &mut [f32; SAMPLES], strip: &Strip, mic: Option<&Voice>) {
+        match mic.filter(|v| v.suppression && !v.muted) {
+            Some(v) => {
+                let mut mono = std::array::from_fn(|i| (pcm[2 * i] + pcm[2 * i + 1]) * 0.5);
+                self.noise.get_or_insert_default().process(&mut mono, v.strength);
+                for (pair, x) in pcm.as_chunks_mut::<2>().0.iter_mut().zip(mono) {
+                    pair.fill(x)
+                }
+            }
+            None => self.noise = None,
+        }
+        self.shaper.process(pcm, strip, mic);
+    }
 }
 
 /// Shortens queued stereo sound by `cut` frames, fading across the join so that it is not heard. Two devices never run at quite
@@ -87,92 +233,6 @@ pub fn splice(queue: &mut VecDeque<f32>, cut: usize) -> bool {
     true
 }
 
-impl Processor {
-    fn denoise(&mut self, pcm: &mut [f32; SAMPLES], strength: f32) {
-        let input = std::array::from_fn::<_, FRAMES, _>(|i| (pcm[2 * i] + pcm[2 * i + 1]) * 16384.);
-        let (mut quiet, mut wet) = (input, [0.; FRAMES]);
-        let (steady, voice) = self.noise.get_or_insert_with(|| (steady::Steady::new(), nnnoiseless::DenoiseState::new()));
-        steady.process(&mut quiet);
-        voice.process_frame(&mut wet, &quiet);
-        // Each stage delays the wet signal by one frame.
-        self.dry.resize(2 * FRAMES, 0.);
-        for (i, pair) in pcm.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            let dry = self.dry[i];
-            pair.fill((dry + strength.clamp(0., 1.) * (wet[i] - dry)) / 32768.);
-        }
-        self.dry.copy_within(FRAMES.., 0);
-        self.dry[FRAMES..].copy_from_slice(&input);
-    }
-    pub fn process(&mut self, pcm: &mut [f32; SAMPLES], strip: &Strip, mic: Option<&Voice>) {
-        if let Some(v) = mic {
-            if v.muted {
-                pcm.fill(0.);
-                return;
-            }
-            if v.suppression {
-                self.denoise(pcm, v.strength)
-            } else {
-                self.noise = None;
-                self.dry.clear()
-            }
-        }
-        // Each active process has its own DSP state. Compile filters only
-        // on edits and keep flat bands out of the per-sample loop.
-        let bands = (!strip.bypass).then_some(strip.eq.bands);
-        if self.bands != bands {
-            // While a slider is dragged the same filters stay in use: keep their history, or every step clicks.
-            let used = |b: Option<[Band; 10]>| b.map_or([false; 10], |b| b.map(|b| b.db != 0.));
-            if used(self.bands) != used(bands) {
-                self.history = Default::default();
-            }
-            self.bands = bands;
-            self.active = 0;
-            if let Some(bands) = bands {
-                for b in bands.into_iter().filter(|b| b.db != 0.) {
-                    self.filters[self.active] = Coeff::new(b);
-                    self.active += 1;
-                }
-            }
-        }
-        let eq = &self.filters[..self.active];
-        let scale = gain(strip.boost.clamp(0., 12.) + if strip.bypass { 0. } else { strip.eq.preamp.clamp(-30., 12.) })
-            * mic.map_or(1., |m| m.volume.clamp(0., 1.));
-        let gate = mic.filter(|v| v.gate).map(|v| gain(v.threshold.clamp(-80., 0.)));
-        let ratio = mic.filter(|v| v.compress).map(|v| v.ratio.clamp(1., 12.)).unwrap_or(if strip.smart { 3. } else { 1. });
-        for pair in pcm.as_chunks_mut::<2>().0 {
-            for (ch, x) in pair.iter_mut().enumerate() {
-                let mut y = if x.is_finite() { *x as f64 } else { 0. };
-                for (c, z) in eq.iter().zip(&mut self.history[ch]) {
-                    y = c.run(y, z)
-                }
-                *x = y as f32 * scale;
-            }
-            let side = (pair[0] - pair[1]) * 0.5 * strip.width.clamp(-1., 1.);
-            pair[0] += side;
-            pair[1] -= side;
-            let peak = pair[0].abs().max(pair[1].abs());
-            self.envelope = peak.max(self.envelope * 0.9998);
-            let open = gate.is_none_or(|t| self.envelope >= t);
-            self.gate = if gate.is_none() {
-                1.
-            } else if open {
-                (self.gate + 0.005).min(1.)
-            } else {
-                (self.gate - 0.001).max(0.)
-            };
-            let compression =
-                if ratio > 1. && self.envelope > 0.2 { (self.envelope / 0.2).powf(1. / ratio - 1.) } else { 1. };
-            // Turn peaks past full scale down instead of clipping them. Sound that stays below is untouched.
-            let peak = peak * compression * self.gate;
-            let limit = self.limit.unwrap_or(1.);
-            let limit = (limit + (1. - limit) * 0.0002).min(1. / peak.max(1.));
-            self.limit = Some(if limit > 0.99999 { 1. } else { limit });
-            for x in pair {
-                *x = (*x * compression * self.gate * limit).clamp(-1., 1.)
-            }
-        }
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,19 +268,19 @@ mod tests {
         strip.eq.bands[2].db = 4.;
         let mut block = [0.2; SAMPLES];
         p.process(&mut block, &strip, None);
-        assert_eq!(p.active, 1);
+        assert_eq!(p.shaper.active, 1);
         strip.eq.bands[2].db = 0.;
         block.fill(0.);
         p.process(&mut block, &strip, None);
-        assert_eq!(p.active, 0);
+        assert_eq!(p.shaper.active, 0);
         assert_eq!(block, [0.; SAMPLES]);
         strip.eq.bands[8].db = -8.;
         p.process(&mut block, &strip, None);
-        assert_eq!(p.active, 1);
+        assert_eq!(p.shaper.active, 1);
         assert_eq!(block, [0.; SAMPLES]);
         strip.bypass = true;
         p.process(&mut block, &strip, None);
-        assert_eq!(p.active, 0);
+        assert_eq!(p.shaper.active, 0);
     }
 
     #[test]

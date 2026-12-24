@@ -1,12 +1,11 @@
 //! The engine: finds every app's audio session on every playback device and sets its volume to category × wheel × app.
 //!
-//! Direct routing uses Windows app defaults. A strip that changes the sound plays a processed copy of its apps in their place
-//! (see [`veil`]); optional buses carry processed PCM instead.
+//! Direct routing uses Windows app defaults. The headset's EQ and the microphone's processing happen inside Windows (see
+//! `setup`); optional dedicated buses carry processed PCM for a single group.
 mod apps;
 mod bridge;
 mod loopback;
 mod policy;
-pub mod veil;
 use crate::streams::Route;
 use crate::studio::{DEFAULT, Device, MIC};
 use std::collections::HashMap;
@@ -54,7 +53,6 @@ struct Session {
     seen: bool,
     /// When it was last playing.
     played: Option<Instant>,
-    veil: Option<veil::Veil>,
 }
 
 pub fn spawn(shared: Shared) {
@@ -82,9 +80,16 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
     let mut bridges: [Option<bridge::Bridge>; 5] = Default::default();
     let mut streams = apps::Apps::default();
     let mut last_scan: Option<Instant> = None;
+    let mut engine = crate::setup::Feeder::default();
 
     loop {
         let started = Instant::now();
+        if std::mem::take(&mut shared.lock().audio_restarted) {
+            sessions.clear();
+            streams = Default::default();
+            bridges = Default::default();
+            last_scan = None;
+        }
         let rescan = last_scan.is_none_or(|t| t.elapsed() >= RESCAN);
         if rescan {
             names.clear();
@@ -101,10 +106,13 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
             (s.restore_and_stop, s.config.clone(), s.balance(), s.monitor_until.is_some_and(|t| t > started))
         };
 
+        engine.feed(shared, &config.studio, rescan);
         if stop {
+            if !config.studio.keep_engine {
+                engine.stop();
+            }
             drop(streams);
             for s in sessions.values_mut() {
-                s.veil = None;
                 if s.pid != 0
                     && let Some(r) = &mut router
                     && program_name(s.pid).as_ref() == Some(&s.key)
@@ -138,6 +146,13 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
             s.mic_request = None;
         }
         let mut voice = studio.voice.clone();
+        let mut mic_strip = studio.strips[MIC].clone();
+        // Where the engine is, the microphone's sound arrives processed.
+        let engine_mic = shared.lock().engine[1] != crate::shared::Health::Absent;
+        if engine_mic {
+            voice = crate::studio::Voice { monitor: voice.monitor, ..Default::default() };
+            mic_strip = Default::default();
+        }
         if monitor {
             voice.volume *= voice.monitor.clamp(0., 1.)
         }
@@ -146,7 +161,11 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
         let mut mic_peak = 0.;
         let mut per_app: [Option<crate::studio::Patch>; MIC] = Default::default();
         for i in 0..5 {
-            let strip = &studio.strips[i];
+            if i == MIC && engine_mic && !monitor {
+                bridges[i] = None;
+                continue;
+            }
+            let strip = if i == MIC { &mic_strip } else { &studio.strips[i] };
             if i < MIC && !strip.output.is_empty() {
                 if studio.strips[..MIC].iter().any(|s| s.source == strip.output) {
                     status[i] = "Output reserved as effects bus".into();
@@ -163,13 +182,9 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
                 status[i] = e.into();
                 None
             });
-            if i < MIC && if strip.source.is_empty() { strip.shapes() } else { strip.per_app } {
+            if i < MIC && strip.per_app {
                 bridges[i] = None;
-                per_app[i] = if strip.source.is_empty() {
-                    Some(crate::studio::Patch { from: String::new(), to: String::new() })
-                } else {
-                    patch
-                };
+                per_app[i] = patch;
                 continue;
             }
             let Some(patch) = patch else {
@@ -208,20 +223,12 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
                 };
             }
         }
-        if !report.veil.is_empty() {
-            veil::start_guard();
-        }
         let mut learnt: Vec<AppKey> = Vec::new();
         let mut live: HashMap<AppKey, LiveApp> = HashMap::new();
         for s in sessions.values_mut() {
-            if let Some(v) = &mut s.veil
-                && let Err(e) = v.set(report.veil.contains(&s.pid))
-            {
-                log::debug!("{}: {e}", s.key);
-            }
             if rescan && s.pid != 0 && program_name(s.pid).as_ref() == Some(&s.key) {
                 let i = config.category_of(&s.key).index();
-                let decision = if per_app[i].as_ref().is_some_and(|p| !p.from.is_empty()) {
+                let decision = if per_app[i].is_some() {
                     report.decisions.route(&s.key)
                 } else {
                     Route::Direct
@@ -367,7 +374,7 @@ fn add(
     };
     let volume: ISimpleAudioVolume = control.cast()?;
     let meter: Option<IAudioMeterInformation> = control.cast().ok();
-    let veil = veil::Veil::new(&control).ok();
+    let _ = unhide(&control);
     log::info!("session: {key}");
     sessions.insert(
         id,
@@ -383,9 +390,24 @@ fn add(
             last_set: None,
             seen: true,
             played: None,
-            veil,
         },
     );
+    Ok(())
+}
+
+/// A test version of RustyMix hid apps behind their processed copy by turning their channels down to a billionth, which Windows
+/// remembers. If it could not undo that (the PC lost power, say) the app is still silent.
+fn unhide(session: &IAudioSessionControl) -> windows::core::Result<()> {
+    const HIDDEN: f32 = 1e-9;
+    let channels: windows::Win32::Media::Audio::IChannelAudioVolume = session.cast()?;
+    unsafe {
+        for i in 0..channels.GetChannelCount()? {
+            let volume = channels.GetChannelVolume(i)?;
+            if volume > 0. && volume <= HIDDEN * 1.5 {
+                channels.SetChannelVolume(i, (volume / HIDDEN).min(1.), &OUR_CONTEXT)?;
+            }
+        }
+    }
     Ok(())
 }
 

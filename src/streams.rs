@@ -14,8 +14,6 @@ pub struct Owner {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Path {
-    /// No bus: the copy plays where the app plays, with the app itself veiled.
-    Insert,
     Waiting,
     Live,
 }
@@ -55,9 +53,7 @@ pub fn classify(
     if sessions.iter().any(|s| s.active && s.pid != pid && includes(s.pid)) {
         return Err("Child app also plays audio");
     }
-    Ok(if bus.is_empty() {
-        Path::Insert
-    } else if first.endpoint == bus {
+    Ok(if first.endpoint == bus {
         Path::Live
     } else {
         Path::Waiting
@@ -98,7 +94,6 @@ mod tests {
         let sessions = [owner(1, "bus"), owner(2, "bus"), owner(1, "bus")];
         for pid in [1, 2] {
             assert_eq!(classify(pid, &sessions, &parents, 9, "bus"), Ok(Path::Live));
-            assert_eq!(classify(pid, &sessions, &parents, 9, ""), Ok(Path::Insert));
             assert_eq!(classify(pid, &sessions, &parents, 9, "other"), Ok(Path::Waiting));
         }
     }

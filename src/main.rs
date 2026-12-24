@@ -17,9 +17,17 @@ mod shared;
 mod studio;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod streams;
-mod dsp;
 mod profiles;
 mod window;
+
+use rustymix_sound::dsp;
+
+#[cfg(windows)]
+mod setup;
+#[cfg(not(windows))]
+mod setup {
+    pub fn request(_: crate::shared::Shared, _: Vec<String>) {}
+}
 
 #[cfg(windows)]
 mod audio;
@@ -59,12 +67,12 @@ struct Tray(#[allow(dead_code)] tray_icon::TrayIcon);
 impl Global for Tray {}
 
 fn main() {
-    // The second, windowless copy that gives apps their sound back if the mixer is killed.
+    // Started by the app itself, as administrator, to change what Windows runs on a device.
     #[cfg(windows)]
-    if let [_, flag, pid] = std::env::args().collect::<Vec<_>>().as_slice()
-        && flag == "--guard"
+    if let [_, flag, devices @ ..] = std::env::args().collect::<Vec<_>>().as_slice()
+        && flag == "--engine"
     {
-        return pid.parse().map(audio::veil::guard).unwrap_or_default();
+        std::process::exit(setup::main(devices));
     }
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -90,7 +98,6 @@ fn main() {
 
     #[cfg(windows)]
     {
-        audio::veil::install(shared.clone());
         audio::spawn(shared.clone());
         headset::spawn(shared.clone());
     }

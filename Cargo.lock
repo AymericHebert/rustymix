@@ -6251,17 +6251,38 @@ dependencies = [
  "gpui-kit",
  "hidapi",
  "log",
- "nnnoiseless",
  "raw-window-handle",
- "realfft",
  "reqwest",
  "rf-glass",
+ "rustymix-sound",
  "serde",
  "serde_json",
  "toml 0.8.23",
  "tray-icon",
  "windows",
  "windows-core",
+ "windows-registry",
+]
+
+[[package]]
+name = "rustymix-engine"
+version = "0.0.0"
+dependencies = [
+ "rustymix-sound",
+ "serde_json",
+ "windows",
+ "windows-core",
+ "windows-registry",
+]
+
+[[package]]
+name = "rustymix-sound"
+version = "0.0.0"
+dependencies = [
+ "nnnoiseless",
+ "realfft",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

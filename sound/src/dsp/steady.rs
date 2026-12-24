@@ -94,7 +94,7 @@ impl Steady {
 mod tests {
     use super::*;
     use crate::dsp::{Processor, SAMPLES};
-    use crate::studio::{Strip, Voice};
+    use crate::{Strip, Voice};
     use std::f32::consts::TAU;
 
     fn db(after: &[f32], before: &[f32]) -> f32 {

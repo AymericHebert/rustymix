@@ -192,6 +192,11 @@ const DEFAULT_MEDIA: &[&str] = &[
 ];
 
 impl Config {
+    pub fn updated(mut self) -> Self {
+        self.studio = self.studio.updated();
+        self
+    }
+
     pub fn category_of(&self, app: &str) -> Category {
         self.assign.get(app).copied().unwrap_or(self.unassigned)
     }

@@ -1,0 +1,654 @@
+//! Puts the engine (the `engine` crate, a DLL carried in this executable) on a headset and a microphone, takes it off again and
+//! tells how it is doing. Changing anything needs the administrator, so the app starts a copy of itself for that:
+//! `rustymix.exe --engine [device GUIDs that shall have it]`, after which exactly those have it.
+//!
+//! Windows keeps the effects of each device in the registry, one class per slot. The engine takes a slot, notes what was there
+//! and runs that first. The registry and permission handling is adapted from rustyeq by Özer Güzel (gelenmedya),
+//! <https://github.com/gelenmedya/rustyeq>, MIT license.
+use crate::shared::{Health, Shared};
+use crate::studio::MIC;
+use rustymix_sound::place;
+use rustymix_sound::{Settings, Voice};
+use std::collections::HashMap;
+use std::os::windows::ffi::OsStrExt;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::*;
+use windows::Win32::Media::Audio::*;
+use windows::Win32::Security::Authorization::*;
+use windows::Win32::Security::*;
+use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::System::Services::*;
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken, WaitForSingleObject,
+};
+use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows::core::{HRESULT, HSTRING, PCWSTR, PWSTR, w};
+use windows_registry::{Key, LOCAL_MACHINE};
+
+static ENGINE: &[u8] = include_bytes!(env!("RUSTYMIX_ENGINE"));
+
+const ROOT: &str = r"SOFTWARE\RustyMix\Engine";
+const VERSION: &str = "Version";
+const SLOT: &str = "Slot";
+/// Notes of what else was changed on the device, to be undone.
+const ADDED_MODES: &str = "AddedModes";
+const ENHANCEMENTS_WERE_OFF: &str = "EnhancementsWereOff";
+const UNPROTECTED: &str = "Unprotected";
+
+const MMDEVICES: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio";
+const AUDIO: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Audio";
+/// Lets Windows load effects that Microsoft has not signed.
+const PROTECTED: &str = "DisableProtectedAudioDG";
+const CLASSES: &str = r"SOFTWARE\Classes\CLSID";
+const EFFECTS: &str = r"SOFTWARE\Classes\AudioEngine\AudioProcessingObjects";
+const ENHANCEMENTS_OFF: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
+const DEFAULT_MODE: &str = "{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}";
+/// The slots, in the order they are tried: everything the device plays, everything of one kind, one app's stream. Some drivers
+/// and versions of Windows ignore some of them.
+const SLOTS: [u32; 3] = [7, 6, 5];
+
+fn slot_value(slot: u32) -> String {
+    format!("{{d04e05a6-594b-4fb6-a80d-01af5eed7d1d}},{slot}")
+}
+/// Newer drivers list several effects per slot, and Windows then ignores the plain slot.
+fn list_value(slot: u32) -> String {
+    slot_value(slot + 8)
+}
+fn modes_value(slot: u32) -> String {
+    format!("{{d3993a3f-99c2-4402-b5ec-a92a0367664b}},{slot}")
+}
+
+type Done<T = ()> = Result<T, String>;
+trait Say<T> {
+    fn say(self, doing: &str) -> Done<T>;
+}
+impl<T, E: std::fmt::Display> Say<T> for Result<T, E> {
+    fn say(self, doing: &str) -> Done<T> {
+        self.map_err(|e| format!("{doing}: {e}"))
+    }
+}
+
+/// `(endpoint key, is a microphone)`
+fn endpoint(guid: &str) -> Option<(String, bool)> {
+    [("Render", false), ("Capture", true)].into_iter().find_map(|(flow, mic)| {
+        let key = format!(r"{MMDEVICES}\{flow}\{guid}");
+        LOCAL_MACHINE.open(&key).is_ok().then_some((key, mic))
+    })
+}
+fn note(guid: &str) -> String {
+    format!(r"{}\{guid}", place::DEVICES)
+}
+fn is_ours(class: &str) -> bool {
+    class.trim().eq_ignore_ascii_case(&place::clsid())
+}
+
+/// Whether the engine is in its slot on this device.
+fn holds(effects: &Key, slot: u32) -> bool {
+    effects.get_string(slot_value(slot)).is_ok_and(|c| is_ours(&c))
+        || effects.get_multi_string(list_value(slot)).is_ok_and(|l| l.iter().any(|c| is_ours(c)))
+}
+
+// ------------------------------------------------------------------------------------------------ seen from the app
+
+fn health(device: &str) -> Health {
+    let Some(guid) = place::guid(device) else { return Health::Absent };
+    let Ok(note) = LOCAL_MACHINE.open(note(&guid)) else { return Health::Absent };
+    let effects = endpoint(&guid).and_then(|(key, _)| LOCAL_MACHINE.open(format!(r"{key}\FxProperties")).ok());
+    let in_slot = |e: &Key| note.get_u32(SLOT).is_ok_and(|slot| holds(e, slot));
+    let Some(effects) = effects.filter(in_slot) else { return Health::Broken("Another program or a driver update took it out") };
+    if effects.get_u32(ENHANCEMENTS_OFF) == Ok(1) {
+        return Health::Broken("Audio enhancements are off for this device in Windows' sound settings");
+    }
+    let unprotected = LOCAL_MACHINE.open(AUDIO).and_then(|k| k.get_u32(PROTECTED)) == Ok(1);
+    if !unprotected || !place::program().join(place::DLL).is_file() {
+        return Health::Broken("Windows no longer loads it");
+    }
+    if LOCAL_MACHINE.open(ROOT).and_then(|k| k.get_string(VERSION)).ok().as_deref() != Some(place::VERSION) {
+        return Health::Outdated;
+    }
+    let status = std::fs::read(place::status(&guid)).ok().and_then(|t| serde_json::from_slice(&t).ok());
+    status.map_or(Health::Waiting, Health::Working)
+}
+
+/// Keeps the engine's settings files as the user has set things.
+#[derive(Default)]
+pub struct Feeder(HashMap<String, Option<Settings>>);
+impl Feeder {
+    /// `look` also checks how the engine is doing.
+    pub fn feed(&mut self, shared: &Shared, studio: &crate::studio::Studio, look: bool) {
+        let (headset, mic) = (&studio.headset.output, &studio.strips[MIC].source);
+        if look {
+            let health = [health(headset), health(mic)];
+            shared.lock().engine = health;
+        }
+        let in_place = |i: usize| shared.lock().engine[i] != Health::Absent;
+        let mut wanted = HashMap::new();
+        if let Some(guid) = place::guid(headset).filter(|_| in_place(0)) {
+            wanted.insert(guid, Some(Settings { strip: studio.headset.clone(), voice: None }));
+        }
+        if let Some(guid) = place::guid(mic).filter(|_| in_place(1)) {
+            // (level and mute are the device's own there)
+            let voice = Voice { volume: 1., muted: false, ..studio.voice.clone() };
+            wanted.insert(guid, Some(Settings { strip: studio.strips[MIC].clone(), voice: Some(voice) }));
+        }
+        // A device that was chosen before keeps the engine until the next setup, but not the sound.
+        for guid in self.0.keys() {
+            wanted.entry(guid.clone()).or_insert(None);
+        }
+        for (guid, settings) in wanted {
+            let path = place::settings(&guid);
+            if self.0.get(&guid) == Some(&settings) && !(look && settings.is_some() && !path.exists()) {
+                continue;
+            }
+            let done = match &settings {
+                Some(s) => place::write(&path, s),
+                None => std::fs::remove_file(&path),
+            };
+            match done {
+                Err(e) if settings.is_some() => log::warn!("engine settings: {e}"),
+                _ => _ = self.0.insert(guid, settings),
+            }
+        }
+    }
+    /// Leaves the sound alone from now on.
+    pub fn stop(&self) {
+        for guid in self.0.keys() {
+            let _ = std::fs::remove_file(place::settings(guid));
+        }
+    }
+}
+
+/// Asks Windows, and through it the user, to let the engine be put on these devices and taken off all others.
+pub fn request(shared: Shared, devices: Vec<String>) {
+    if std::mem::replace(&mut shared.lock().setting_up, true) {
+        return;
+    }
+    shared.lock().setup_error = None;
+    std::thread::spawn(move || {
+        let guids: Vec<String> = devices.iter().filter_map(|d| place::guid(d)).collect();
+        let result = elevated(&format!("--engine {}", guids.join(" ")));
+        let mut s = shared.lock();
+        s.setting_up = false;
+        s.audio_restarted = true;
+        s.setup_error = result.err();
+    });
+}
+
+fn message() -> std::path::PathBuf {
+    place::data().with_file_name("setup.txt")
+}
+
+fn elevated(arguments: &str) -> Done {
+    let exe = std::env::current_exe().say("finding RustyMix")?;
+    let (file, arguments) = (HSTRING::from(exe.as_path()), HSTRING::from(arguments));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(arguments.as_ptr()),
+        ..Default::default()
+    };
+    let mut code = 1;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        if let Err(e) = ShellExecuteExW(&mut info) {
+            let refused = e.code() == HRESULT::from_win32(ERROR_CANCELLED.0);
+            return Err(if refused { "Windows was not given permission, so nothing changed".into() } else { e.message() });
+        }
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let _ = GetExitCodeProcess(info.hProcess, &mut code);
+        let _ = CloseHandle(info.hProcess);
+    }
+    if code == 0 {
+        return Ok(());
+    }
+    Err(std::fs::read_to_string(message()).unwrap_or_else(|_| format!("The setup stopped ({code:X})")))
+}
+
+// ------------------------------------------------------------------------------------------------ as administrator
+
+/// The other side of [`request`]. Gives the exit code.
+pub fn main(devices: &[String]) -> i32 {
+    let result = apply(devices);
+    let _ = std::fs::remove_file(message());
+    if let Err(e) = &result {
+        eprintln!("{e}");
+        let _ = std::fs::create_dir_all(place::data().with_file_name(""));
+        let _ = std::fs::write(message(), e);
+    }
+    result.is_err() as i32
+}
+
+fn apply(devices: &[String]) -> Done {
+    if !is_elevated() {
+        return Err("This needs the administrator".into());
+    }
+    let mut wanted = Vec::new();
+    for device in devices {
+        let guid = place::guid(device).ok_or(format!("{device} is not a device"))?;
+        let (_, mic) = endpoint(&guid).ok_or("The device is no longer there")?;
+        wanted.push((guid, mic));
+    }
+    let placed: Vec<String> =
+        LOCAL_MACHINE.open(place::DEVICES).and_then(|k| Ok(k.keys()?.collect())).unwrap_or_default();
+
+    let audio = Paused::begin()?;
+    for guid in placed.iter().filter(|g| !wanted.iter().any(|(w, _)| w.eq_ignore_ascii_case(g))) {
+        take_off(guid)?;
+    }
+    if wanted.is_empty() {
+        unregister()?;
+        audio.end()?;
+        remove_files();
+        return Ok(());
+    }
+    make_folders()?;
+    register()?;
+    for (guid, _) in &wanted {
+        // One that is in place stays in the slot that worked.
+        if matches!(health(guid), Health::Absent | Health::Broken(_)) {
+            take_off(guid)?;
+            put_on(guid, SLOTS[0])?;
+        }
+        let _ = std::fs::remove_file(place::status(guid));
+    }
+    audio.end()?;
+
+    let mut failed = Ok(());
+    for (guid, mic) in &wanted {
+        while !starts(guid, *mic) {
+            let slot = LOCAL_MACHINE.open(note(guid)).and_then(|k| k.get_u32(SLOT)).say("reading the setup")?;
+            let audio = Paused::begin()?;
+            take_off(guid)?;
+            let next = SLOTS.iter().skip_while(|s| **s != slot).nth(1);
+            if let Some(next) = next {
+                put_on(guid, *next)?;
+            } else {
+                failed = Err("Windows does not load the engine for this device. Its settings are back as they were".into());
+                if LOCAL_MACHINE.open(place::DEVICES).and_then(|k| Ok(k.keys()?.count())).unwrap_or(0) == 0 {
+                    unregister()?;
+                }
+            }
+            audio.end()?;
+            if next.is_none() {
+                break;
+            }
+        }
+    }
+    failed
+}
+
+fn put_on(guid: &str, slot: u32) -> Done {
+    let (endpoint, _) = endpoint(guid).ok_or("The device is no longer there")?;
+    let path = format!(r"{endpoint}\FxProperties");
+    let effects = writable(&endpoint, &path)?;
+    let note = LOCAL_MACHINE.create(note(guid)).say("noting the device")?;
+    let (plain, list) = (slot_value(slot), list_value(slot));
+    let classes = effects.get_multi_string(&list).ok();
+    let original = if classes.is_some() { String::new() } else { effects.get_string(&plain).unwrap_or_default() };
+    // The notes first: whatever fails after them can be undone.
+    note.set_string(place::ORIGINAL, if is_ours(&original) { "" } else { &original }).say("noting the device's effect")?;
+    note.set_u32(SLOT, slot).say("noting the slot")?;
+    match classes {
+        Some(mut classes) => {
+            classes.retain(|c| !is_ours(c));
+            classes.push(place::clsid());
+            effects.set_multi_string(list, &classes)
+        }
+        None => effects.set_string(plain, place::clsid()),
+    }
+    .say("adding the engine to the device")?;
+    let modes = modes_value(slot);
+    if effects.get_type(&modes).is_err() {
+        note.set_u32(ADDED_MODES, 1).say("noting the modes")?;
+        effects.set_multi_string(modes, &[DEFAULT_MODE.to_string()]).say("adding the engine's modes")?;
+    }
+    if effects.get_u32(ENHANCEMENTS_OFF) == Ok(1) {
+        note.set_u32(ENHANCEMENTS_WERE_OFF, 1).say("noting the enhancements")?;
+        effects.remove_value(ENHANCEMENTS_OFF).say("turning on audio enhancements")?;
+    }
+    Ok(())
+}
+
+fn take_off(guid: &str) -> Done {
+    if let Ok(note) = LOCAL_MACHINE.open(note(guid))
+        && let Ok(slot) = note.get_u32(SLOT)
+        && let Some((endpoint, _)) = endpoint(guid)
+    {
+        let path = format!(r"{endpoint}\FxProperties");
+        let effects = writable(&endpoint, &path)?;
+        let (plain, list) = (slot_value(slot), list_value(slot));
+        // Only what still holds the engine is put back: if another program was there since, it is that program's now.
+        if effects.get_string(&plain).is_ok_and(|c| is_ours(&c)) {
+            match note.get_string(place::ORIGINAL).ok().filter(|o| !o.is_empty()) {
+                Some(original) => effects.set_string(plain, original),
+                None => effects.remove_value(plain),
+            }
+            .say("putting the device's effect back")?;
+        }
+        if let Ok(mut classes) = effects.get_multi_string(&list)
+            && classes.iter().any(|c| is_ours(c))
+        {
+            classes.retain(|c| !is_ours(c));
+            effects.set_multi_string(list, &classes).say("putting the device's effects back")?;
+        }
+        if note.get_u32(ADDED_MODES).is_ok() {
+            effects.remove_value(modes_value(slot)).say("removing the engine's modes")?;
+        }
+        if note.get_u32(ENHANCEMENTS_WERE_OFF).is_ok() {
+            effects.set_u32(ENHANCEMENTS_OFF, 1).say("turning audio enhancements back off")?;
+        }
+    }
+    let _ = std::fs::remove_file(place::settings(guid));
+    let _ = std::fs::remove_file(place::status(guid));
+    match LOCAL_MACHINE.remove_tree(note(guid)) {
+        Err(e) if e.code() != HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0) => Err(e).say("forgetting the device"),
+        _ => Ok(()),
+    }
+}
+
+fn register() -> Done {
+    let dll = install_dll()?;
+    let class = format!(r"{CLASSES}\{}", place::clsid());
+    let key = LOCAL_MACHINE.create(&class).say("registering the engine")?;
+    key.set_string("", place::NAME).say("registering the engine")?;
+    let key = LOCAL_MACHINE.create(format!(r"{class}\InprocServer32")).say("registering the engine")?;
+    key.set_string("", dll).say("registering the engine")?;
+    key.set_string("ThreadingModel", "Both").say("registering the engine")?;
+    let key = LOCAL_MACHINE.create(format!(r"{EFFECTS}\{}", place::clsid())).say("registering the effect")?;
+    let texts = [
+        ("FriendlyName", place::NAME),
+        ("Copyright", "RustyMix"),
+        ("APOInterface0", "{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}"), // IAudioProcessingObject
+    ];
+    for (name, value) in texts {
+        key.set_string(name, value).say("registering the effect")?;
+    }
+    // Works in place, on sound whose layout and rate it does not change.
+    let numbers = [("MajorVersion", 1), ("MinorVersion", 0), ("Flags", 15), ("MaxInstances", u32::MAX), ("NumAPOInterfaces", 1)];
+    let connections = ["MinInputConnections", "MaxInputConnections", "MinOutputConnections", "MaxOutputConnections"];
+    for (name, value) in numbers.into_iter().chain(connections.map(|c| (c, 1))) {
+        key.set_u32(name, value).say("registering the effect")?;
+    }
+    let root = LOCAL_MACHINE.create(ROOT).say("noting the version")?;
+    let audio = LOCAL_MACHINE.create(AUDIO).say("opening the audio settings")?;
+    if audio.get_u32(PROTECTED) != Ok(1) {
+        root.set_u32(UNPROTECTED, 1).say("noting the audio settings")?;
+        audio.set_u32(PROTECTED, 1).say("allowing the engine")?;
+    }
+    root.set_string(VERSION, place::VERSION).say("noting the version")
+}
+
+fn unregister() -> Done {
+    // Another program of this kind, installed since, needs Windows as open as this one did.
+    let others = [r"SOFTWARE\EqualizerAPO", r"SOFTWARE\rustyeq\Engine"].iter().any(|k| LOCAL_MACHINE.open(k).is_ok());
+    if LOCAL_MACHINE.open(ROOT).is_ok_and(|k| k.get_u32(UNPROTECTED).is_ok())
+        && !others
+        && let Ok(audio) = LOCAL_MACHINE.create(AUDIO)
+    {
+        audio.remove_value(PROTECTED).say("protecting Windows' audio again")?;
+    }
+    for key in [format!(r"{CLASSES}\{}", place::clsid()), format!(r"{EFFECTS}\{}", place::clsid()), r"SOFTWARE\RustyMix".into()] {
+        if LOCAL_MACHINE.open(&key).is_ok() {
+            LOCAL_MACHINE.remove_tree(key).say("removing the engine's registration")?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes the DLL out. One that some program still has open cannot be overwritten, but it can be moved aside.
+fn install_dll() -> Done<String> {
+    let folder = place::program();
+    let dll = folder.join(place::DLL);
+    std::fs::create_dir_all(&folder).say("creating the engine's folder")?;
+    for old in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+        if old.path() != dll {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    if std::fs::read(&dll).is_ok_and(|now| now == ENGINE) {
+        return Ok(dll.display().to_string());
+    }
+    if dll.exists() {
+        let aside = (0..).map(|i| folder.join(format!("old{i}"))).find(|p| !p.exists()).unwrap();
+        std::fs::rename(&dll, aside).say("moving the old engine aside")?;
+    }
+    std::fs::write(&dll, ENGINE).say("writing the engine")?;
+    Ok(dll.display().to_string())
+}
+
+fn remove_files() {
+    for folder in [place::program(), place::data()] {
+        // (audiodg.exe can take a moment to let go)
+        for _ in 0..20 {
+            if !folder.exists() || std::fs::remove_dir_all(&folder).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = std::fs::remove_dir(folder.with_file_name(""));
+    }
+}
+
+/// The folder that the app and the engine share: Windows' audio process (LOCAL SERVICE) and whoever is signed in may write.
+fn make_folders() -> Done {
+    let data = place::data();
+    for folder in [data.parent().unwrap(), &data, &data.join("status")] {
+        // Anyone may create folders there, also one that leads elsewhere. Do not open that up.
+        if std::fs::symlink_metadata(folder).is_ok_and(|m| m.is_symlink()) {
+            return Err(format!("{} leads to another folder. Remove it first", folder.display()));
+        }
+        std::fs::create_dir_all(folder).say("creating the settings folder")?;
+    }
+    let rights = w!("D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;LS)(A;OICI;0x1301bf;;;IU)");
+    unsafe {
+        let mut described = PSECURITY_DESCRIPTOR::default();
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(rights, SDDL_REVISION_1, &mut described, None)
+            .say("reading the folder's rights")?;
+        let (mut present, mut defaulted, mut list) = (false.into(), false.into(), std::ptr::null_mut());
+        GetSecurityDescriptorDacl(described, &mut present, &mut list, &mut defaulted).say("reading the folder's rights")?;
+        let path: Vec<u16> = data.as_os_str().encode_wide().chain([0]).collect();
+        let what = DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION;
+        let done = SetNamedSecurityInfoW(PCWSTR(path.as_ptr()), SE_FILE_OBJECT, what, None, None, Some(list), None);
+        let _ = LocalFree(Some(HLOCAL(described.0)));
+        done.ok().say("setting the folder's rights")
+    }
+}
+
+const READ: u32 = 0x20019;
+const SET_VALUE: u32 = 2;
+
+/// Opens the device's effects for writing. Windows owns them, and on some PCs even the administrator has to take them first.
+fn writable(endpoint: &str, path: &str) -> Done<Key> {
+    let open = || LOCAL_MACHINE.options().access(READ | SET_VALUE).open(path);
+    if LOCAL_MACHINE.open(path).is_err() {
+        // A device that never had an effect.
+        let create = || LOCAL_MACHINE.options().read().write().create().open(path);
+        return create().or_else(|_| take_ownership(endpoint).and_then(|_| create().say("creating the device's effects")));
+    }
+    open().or_else(|_| take_ownership(path).and_then(|_| open().say("opening the device's effects")))
+}
+
+/// Makes the administrators the owner of a key and lets them write to it.
+fn take_ownership(path: &str) -> Done {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token).say("reading my rights")?;
+        let mut privilege = LUID_AND_ATTRIBUTES { Attributes: SE_PRIVILEGE_ENABLED, ..Default::default() };
+        LookupPrivilegeValueW(None, w!("SeTakeOwnershipPrivilege"), &mut privilege.Luid).say("finding a right")?;
+        let privileges = TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [privilege] };
+        let taken = AdjustTokenPrivileges(token, false, Some(&privileges), 0, None, None);
+        let _ = CloseHandle(token);
+        taken.say("using a right")?;
+
+        let mut admins = PSID::default();
+        ConvertStringSidToSidW(w!("S-1-5-32-544"), &mut admins).say("finding the administrators")?;
+        let (owner, rights) = (0x80000, 0x40000 | 0x20000); // WRITE_OWNER, WRITE_DAC | READ_CONTROL
+        let key = LOCAL_MACHINE.options().access(owner).open(path).say("taking the device's effects")?;
+        SetSecurityInfo(HANDLE(key.as_raw()), SE_REGISTRY_KEY, OWNER_SECURITY_INFORMATION, Some(admins), None, None, None)
+            .ok()
+            .say("taking the device's effects")?;
+        let key = LOCAL_MACHINE.options().access(rights).open(path).say("opening the device's effects")?;
+        let (mut old, mut described) = (std::ptr::null_mut(), PSECURITY_DESCRIPTOR::default());
+        let what = DACL_SECURITY_INFORMATION;
+        GetSecurityInfo(HANDLE(key.as_raw()), SE_REGISTRY_KEY, what, None, None, Some(&mut old), None, Some(&mut described))
+            .ok()
+            .say("reading who may change the device's effects")?;
+        let entry = EXPLICIT_ACCESS_W {
+            grfAccessPermissions: 0xf003f, // KEY_ALL_ACCESS
+            grfAccessMode: GRANT_ACCESS,
+            grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            Trustee: TRUSTEE_W {
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_WELL_KNOWN_GROUP,
+                ptstrName: PWSTR(admins.0.cast()),
+                ..Default::default()
+            },
+        };
+        let mut new = std::ptr::null_mut();
+        let done = SetEntriesInAclW(Some(&[entry]), Some(old), &mut new).ok().and_then(|_| {
+            SetSecurityInfo(HANDLE(key.as_raw()), SE_REGISTRY_KEY, what, None, None, Some(new), None).ok()
+        });
+        for p in [admins.0, described.0, new.cast()] {
+            let _ = LocalFree(Some(HLOCAL(p)));
+        }
+        done.say("changing who may change the device's effects")
+    }
+}
+
+fn is_elevated() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let (mut elevation, mut len) = (TOKEN_ELEVATION::default(), 0);
+        let size = size_of::<TOKEN_ELEVATION>() as u32;
+        let read = GetTokenInformation(token, TokenElevation, Some((&raw mut elevation).cast()), size, &mut len);
+        let _ = CloseHandle(token);
+        read.is_ok() && elevation.TokenIsElevated != 0
+    }
+}
+
+/// Windows' audio stands still while this lives: only when it starts does it look at the effects, and a DLL in use cannot be
+/// replaced. It is started again whatever happens.
+struct Paused {
+    manager: SC_HANDLE,
+    /// The audio service, then the services that need it.
+    services: Vec<SC_HANDLE>,
+}
+impl Paused {
+    fn begin() -> Done<Self> {
+        unsafe {
+            let manager = OpenSCManagerW(None, None, SC_MANAGER_CONNECT).say("opening Windows' services")?;
+            let mut paused = Self { manager, services: Vec::new() };
+            let access = SERVICE_STOP | SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_ENUMERATE_DEPENDENTS;
+            let audio = OpenServiceW(manager, w!("Audiosrv"), access).say("opening Windows' audio service")?;
+            paused.services.push(audio);
+            let (mut size, mut count) = (0, 0);
+            // (fails, saying how much room the list needs, unless it is empty)
+            if EnumDependentServicesW(audio, SERVICE_ACTIVE, None, 0, &mut size, &mut count).is_err() && size > 0 {
+                let mut list = vec![0u64; (size as usize).div_ceil(8)];
+                let first = list.as_mut_ptr().cast::<ENUM_SERVICE_STATUSW>();
+                let all = (list.len() * 8) as u32;
+                EnumDependentServicesW(audio, SERVICE_ACTIVE, Some(first), all, &mut size, &mut count)
+                    .say("listing the services that need Windows' audio")?;
+                for service in std::slice::from_raw_parts(first, count as usize) {
+                    if let Ok(s) = OpenServiceW(manager, PCWSTR(service.lpServiceName.0), access) {
+                        paused.services.push(s);
+                    }
+                }
+            }
+            for service in paused.services.iter().rev() {
+                let mut status = SERVICE_STATUS::default();
+                match ControlService(*service, SERVICE_CONTROL_STOP, &mut status) {
+                    Err(e) if e.code() != HRESULT::from_win32(ERROR_SERVICE_NOT_ACTIVE.0) => {
+                        return Err(e).say("stopping Windows' audio");
+                    }
+                    _ => reaches(*service, SERVICE_STOPPED)?,
+                }
+            }
+            Ok(paused)
+        }
+    }
+    fn end(self) -> Done {
+        let done = self.resume();
+        std::mem::forget(self);
+        done
+    }
+    fn resume(&self) -> Done {
+        let mut result = Ok(());
+        for (i, service) in self.services.iter().enumerate() {
+            let started = match unsafe { StartServiceW(*service, None) } {
+                Err(e) if e.code() != HRESULT::from_win32(ERROR_SERVICE_ALREADY_RUNNING.0) => {
+                    Err(e).say("starting Windows' audio. Restart the PC if there is no sound")
+                }
+                _ => reaches(*service, SERVICE_RUNNING),
+            };
+            // One of the others not coming back does not concern the sound.
+            if i == 0 {
+                result = started
+            }
+        }
+        for handle in self.services.iter().chain([&self.manager]) {
+            let _ = unsafe { CloseServiceHandle(*handle) };
+        }
+        result
+    }
+}
+impl Drop for Paused {
+    fn drop(&mut self) {
+        let _ = self.resume();
+    }
+}
+fn reaches(service: SC_HANDLE, state: SERVICE_STATUS_CURRENT_STATE) -> Done {
+    let since = Instant::now();
+    loop {
+        let mut status = SERVICE_STATUS::default();
+        unsafe { QueryServiceStatus(service, &mut status) }.say("asking after Windows' audio")?;
+        if status.dwCurrentState == state {
+            return Ok(());
+        }
+        if since.elapsed() > Duration::from_secs(30) {
+            return Err("Windows' audio service does not answer. Restart the PC and try again".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Uses the device for a moment, playing nothing, to see whether Windows starts the engine. A device that cannot be used just now
+/// (taken by a program for itself, or forbidden) gets the benefit of the doubt.
+fn starts(guid: &str, mic: bool) -> bool {
+    let use_it = || unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let device = devices.GetDevice(&HSTRING::from(format!("{{0.0.{}.00000000}}.{guid}", mic as u8)))?;
+        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+        let format = client.GetMixFormat()?;
+        let ready = client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 2_000_000, 0, format, None);
+        CoTaskMemFree(Some(format.cast()));
+        ready?;
+        if !mic {
+            let render: IAudioRenderClient = client.GetService()?;
+            let frames = client.GetBufferSize()?;
+            render.GetBuffer(frames)?;
+            render.ReleaseBuffer(frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
+        }
+        client.Start()?;
+        windows::core::Result::Ok(client)
+    };
+    let status = place::status(guid);
+    let (began, mut client) = (Instant::now(), None);
+    // (devices come back a moment after the service)
+    while began.elapsed() < Duration::from_secs(5) {
+        if status.exists() {
+            return true;
+        }
+        if client.is_none() {
+            client = use_it().map_err(|e| eprintln!("using the device: {e}")).ok();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    client.is_none()
+}

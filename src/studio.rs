@@ -1,96 +1,15 @@
 //! Persistent mixer controls and route validation. An empty route leaves Windows alone.
+pub use rustymix_sound::{Band, Equalizer, Filter, Strip, Voice};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const NAMES: [&str; 5] = ["Game", "Chat", "Media", "Aux", "Mic"];
+pub const NAMES: [&str; 6] = ["Game", "Chat", "Media", "Aux", "Mic", "Headset"];
 pub const VIRTUAL_MIC: &str = "@rustymix-mic";
 pub const MIC: usize = 4;
+/// [`Studio::headset`], where a strip is asked for by number.
+pub const HEADSET: usize = 5;
 pub const DEFAULT: &str = "@default";
-pub const HZ: [f32; 10] = [32., 64., 125., 250., 500., 1000., 2000., 4000., 8000., 16000.];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub enum Filter {
-    #[default]
-    Peak,
-    LowShelf,
-    HighShelf,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Band {
-    pub kind: Filter,
-    pub hz: f32,
-    pub db: f32,
-    pub q: f32,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Equalizer {
-    pub name: String,
-    pub bands: [Band; 10],
-    pub preamp: f32,
-}
-impl Default for Equalizer {
-    fn default() -> Self {
-        Self { name: "Flat".into(), bands: HZ.map(|hz| Band { kind: Filter::Peak, hz, db: 0., q: 1. }), preamp: 0. }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Strip {
-    // Final playback endpoint. For Mic this is the playback side of a virtual cable.
-    pub output: String,
-    // Dedicated silent playback endpoint for group loopback, or physical input for Mic.
-    pub source: String,
-    /// With a bus: share it with other strips, each app captured on its own.
-    pub per_app: bool,
-    pub eq: Equalizer,
-    pub bypass: bool,
-    pub width: f32,
-    pub boost: f32,
-    pub smart: bool,
-}
-
-impl Strip {
-    /// Whether this strip changes the sound at all. If not its apps are left alone, with nothing captured and no delay. Bypass
-    /// does not count, so comparing with and without the EQ does not switch the audio path.
-    pub fn shapes(&self) -> bool {
-        self.eq.preamp != 0. || self.eq.bands.iter().any(|b| b.db != 0.) || self.width != 0. || self.boost > 0. || self.smart
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Voice {
-    pub suppression: bool,
-    pub strength: f32,
-    pub gate: bool,
-    pub threshold: f32,
-    pub compress: bool,
-    pub ratio: f32,
-    pub volume: f32,
-    pub muted: bool,
-    pub monitor: f32,
-    pub always_stream: bool,
-}
-impl Default for Voice {
-    fn default() -> Self {
-        Self {
-            suppression: false,
-            strength: 0.8,
-            gate: false,
-            threshold: -48.,
-            compress: false,
-            ratio: 3.,
-            volume: 1.,
-            muted: false,
-            monitor: 0.25,
-            always_stream: false,
-        }
-    }
-}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Studio {
@@ -99,6 +18,10 @@ pub struct Studio {
     pub muted: bool,
     pub strips: [Strip; 5],
     pub voice: Voice,
+    /// Everything that plays on `output`, processed inside Windows.
+    pub headset: Strip,
+    /// Whether the headset's and the microphone's processing goes on when RustyMix is closed.
+    pub keep_engine: bool,
     pub library: BTreeMap<String, Equalizer>,
     pub favorites: BTreeSet<String>,
 }
@@ -110,6 +33,8 @@ impl Default for Studio {
             muted: false,
             strips: Default::default(),
             voice: Voice::default(),
+            headset: Strip::default(),
+            keep_engine: true,
             library: Default::default(),
             favorites: Default::default(),
         }
@@ -139,15 +64,6 @@ pub fn cable_end<'a>(devices: &'a [Device], feed: &str) -> Option<&'a Device> {
     devices.iter().find(|d| d.input && d.adapter == feed.adapter)
 }
 
-/// An installed virtual cable: the end to play into. VB-CABLE has a second one, "CABLE In 16ch" or "16 Ch", which cannot be
-/// opened while the first is in use.
-pub fn cable(devices: &[Device]) -> Option<&Device> {
-    devices.iter().find(|d| {
-        let wide = d.name.to_lowercase().replace(' ', "").contains("16ch");
-        !d.input && d.is_cable() && !wide && cable_end(devices, &d.id).is_some()
-    })
-}
-
 // Require a unique pair. Do not guess when an adapter is partially installed or duplicated.
 pub fn mic_pair(devices: &[Device]) -> Result<(&Device, &Device), &'static str> {
     let mut capture = devices.iter().filter(|d| d.native && d.input);
@@ -171,18 +87,24 @@ pub struct Patch {
 }
 
 impl Studio {
-    /// Everything Discord needs from here, in one step: the microphone in use now, cleaned up, into the virtual cable.
-    pub fn send_mic_to_cable(&mut self, devices: &[Device]) {
-        let Some(feed) = cable(devices) else { return };
-        let mic = &mut self.strips[MIC];
-        let physical = |d: &&Device| d.input && !d.native && !d.is_cable();
-        if !devices.iter().filter(physical).any(|d| d.id == mic.source) {
-            let found = devices.iter().filter(physical).max_by_key(|d| d.default);
-            mic.source = found.map(|d| d.id.clone()).unwrap_or_default();
+    pub fn strip(&self, i: usize) -> &Strip {
+        self.strips.get(i).unwrap_or(&self.headset)
+    }
+    pub fn strip_mut(&mut self, i: usize) -> &mut Strip {
+        self.strips.get_mut(i).unwrap_or(&mut self.headset)
+    }
+
+    /// Settings of a version whose groups had an EQ of their own without a bus. Now the headset has one for all.
+    pub fn updated(mut self) -> Self {
+        if !self.headset.shapes()
+            && let Some(group) = self.strips[..MIC].iter_mut().find(|s| s.source.is_empty() && s.shapes())
+        {
+            let output = std::mem::take(&mut self.headset.output);
+            let group_output = std::mem::take(&mut group.output);
+            self.headset = Strip { output, ..std::mem::take(group) };
+            group.output = group_output;
         }
-        mic.output = feed.id.clone();
-        self.voice.suppression = true;
-        self.voice.muted = false;
+        self
     }
 
     pub fn patch(&self, i: usize, devices: &[Device], monitor: bool) -> Result<Option<Patch>, &'static str> {
@@ -276,52 +198,39 @@ mod tests {
     }
 
     #[test]
-    fn one_step_mic_setup_pairs_the_cable_and_sleeps_until_heard() {
-        let cable_name = "VB-Audio Virtual Cable";
-        let dev = |id: &str, name: &str, adapter: &str, input, default| Device {
+    fn the_microphone_sleeps_until_something_records_from_its_cable() {
+        let dev = |id: &str, adapter: &str, input| Device {
             id: id.into(),
-            name: name.into(),
             adapter: adapter.into(),
             input,
-            default,
+            default: id == "headset",
             ..Default::default()
         };
-        let mut d = vec![
-            dev("headset", "Headphones", "Arctis 7+", false, true),
-            dev("wide", "CABLE In 16ch (VB-Audio Virtual Cable)", cable_name, false, false),
-            dev("wide2", "CABLE In 16 Ch (VB-Audio Virtual Cable)", cable_name, false, false),
-            dev("feed", "CABLE Input (VB-Audio Virtual Cable)", cable_name, false, false),
-            dev("meeter", "Input", "VB-Audio VoiceMeeter VAIO", false, false),
-            // Installing the cable can leave its recording end as the Windows default.
-            dev("cable", "CABLE Output", cable_name, true, true),
-            dev("mic", "Microphone", "Arctis 7+", true, false),
-        ];
+        let cable = "VB-Audio Virtual Cable";
+        let mut d = [dev("headset", "Arctis 7+", false), dev("feed", cable, false), dev("mic", "Arctis 7+", true), dev("out", cable, true)];
         let mut s = Studio::default();
-        s.send_mic_to_cable(&d[..1]);
-        assert_eq!(s, Studio::default());
-        s.send_mic_to_cable(&d);
-        assert_eq!((s.strips[MIC].source.as_str(), s.strips[MIC].output.as_str()), ("mic", "feed"));
-        assert!(s.voice.suppression);
+        (s.strips[MIC].source, s.strips[MIC].output) = ("mic".into(), "feed".into());
         // Unknown listeners never block the microphone.
         assert!(s.patch(MIC, &d, false).unwrap().is_some());
-        let cable = d.iter().position(|d| d.id == "cable").unwrap();
-        d[cable].listening = Some(false);
+        d[3].listening = Some(false);
         assert_eq!(s.patch(MIC, &d, false), Err("Waiting for a recording app"));
         assert_eq!(s.patch(MIC, &d, true).unwrap().unwrap().to, "headset");
-        d[cable].listening = Some(true);
+        d[3].listening = Some(true);
         assert_eq!(s.patch(MIC, &d, false).unwrap().unwrap().to, "feed");
         assert_eq!(cable_end(&d, "headset"), None);
     }
 
     #[test]
-    fn only_strips_that_change_the_sound_capture_it() {
-        let mut s = Strip { bypass: true, ..Default::default() };
-        assert!(!s.shapes());
-        s.eq.bands[3].hz = 700.;
-        assert!(!s.shapes());
-        s.eq.bands[3].db = -2.;
-        assert!(s.shapes());
-        assert!(Strip { smart: true, ..Default::default() }.shapes());
+    fn the_headset_takes_over_the_eq_of_a_group() {
+        let old = r#"{"strips":[{},{},{"eq":{"name":"Warm","bands":[],"preamp":-3.0}},{},{}],"voice":{}}"#;
+        let old = old.replace("[]", &serde_json::to_string(&Equalizer::default().bands).unwrap());
+        let s = serde_json::from_str::<Studio>(&old).unwrap().updated();
+        assert_eq!((s.headset.eq.name.as_str(), s.headset.eq.preamp), ("Warm", -3.));
+        assert!(!s.strips[2].shapes() && s.keep_engine);
+        // One with a bus is heard already.
+        let bus = old.replace(r#"{"eq""#, r#"{"source":"bus","eq""#);
+        let s = serde_json::from_str::<Studio>(&bus).unwrap().updated();
+        assert!(!s.headset.shapes() && s.strips[2].shapes());
     }
 
     #[test]
