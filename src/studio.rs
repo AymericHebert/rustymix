@@ -139,9 +139,13 @@ pub fn cable_end<'a>(devices: &'a [Device], feed: &str) -> Option<&'a Device> {
     devices.iter().find(|d| d.input && d.adapter == feed.adapter)
 }
 
-/// An installed virtual cable: the end to play into. VB-CABLE has a second, 16-channel one, which is not it.
+/// An installed virtual cable: the end to play into. VB-CABLE has a second one, "CABLE In 16ch" or "16 Ch", which cannot be
+/// opened while the first is in use.
 pub fn cable(devices: &[Device]) -> Option<&Device> {
-    devices.iter().find(|d| !d.input && d.is_cable() && !d.name.contains("16 Ch") && cable_end(devices, &d.id).is_some())
+    devices.iter().find(|d| {
+        let wide = d.name.to_lowercase().replace(' ', "").contains("16ch");
+        !d.input && d.is_cable() && !wide && cable_end(devices, &d.id).is_some()
+    })
 }
 
 // Require a unique pair. Do not guess when an adapter is partially installed or duplicated.
@@ -284,8 +288,9 @@ mod tests {
         };
         let mut d = vec![
             dev("headset", "Headphones", "Arctis 7+", false, true),
-            dev("wide", "CABLE In 16 Ch", cable_name, false, false),
-            dev("feed", "Speakers", cable_name, false, false),
+            dev("wide", "CABLE In 16ch (VB-Audio Virtual Cable)", cable_name, false, false),
+            dev("wide2", "CABLE In 16 Ch (VB-Audio Virtual Cable)", cable_name, false, false),
+            dev("feed", "CABLE Input (VB-Audio Virtual Cable)", cable_name, false, false),
             dev("meeter", "Input", "VB-Audio VoiceMeeter VAIO", false, false),
             // Installing the cable can leave its recording end as the Windows default.
             dev("cable", "CABLE Output", cable_name, true, true),

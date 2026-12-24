@@ -188,6 +188,7 @@ fn stream(patch: &Patch, mic: bool, params: &Mutex<Control>, pid: Option<u32>) -
         let mut spare = usize::MAX;
         let mut checked = Instant::now();
         let mut audible = false;
+        let (mut probe_now, mut probe_age, mut probe_n, mut probe_frames) = (0i64, 0f64, 0, 0);
         input.Start()?;
         let mut peak = 0f32;
         loop {
@@ -216,7 +217,13 @@ fn stream(patch: &Patch, mic: bool, params: &Mutex<Control>, pid: Option<u32>) -
                 }
                 let mut data = std::ptr::null_mut();
                 let (mut frames, mut flags) = (0, 0);
-                capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
+                let mut stamp = 0;
+                capture.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut stamp))?;
+                if let Ok(()) = windows::Win32::System::Performance::QueryPerformanceCounter(&mut probe_now) {
+                    probe_age = probe_age.max((probe_now as f64 - stamp as f64) / 10_000.);
+                    probe_n += 1;
+                    probe_frames = frames;
+                }
                 let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null();
                 let sample = |j: usize| if silent { 0. } else { data.cast::<f32>().add(j).read_unaligned() };
                 let count = frames as usize * 2;
@@ -281,6 +288,8 @@ fn stream(patch: &Patch, mic: bool, params: &Mutex<Control>, pid: Option<u32>) -
                     }
                     spare = spare.min(waiting as usize);
                     if checked.elapsed() > Duration::from_secs(1) {
+                        log::debug!("PROBE spare {spare} now {waiting} queue {} age {probe_age:.1} ms n {probe_n} frames {probe_frames} cap {capacity}", queue.len() / 2);
+                        (probe_age, probe_n) = (0., 0);
                         if spare != usize::MAX && spare > PRIME / 2 {
                             let cut = (spare - PRIME / 4).min(queue.len() / 4);
                             splice(&mut queue, cut);

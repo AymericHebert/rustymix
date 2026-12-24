@@ -193,6 +193,7 @@ impl Lab {
         let kid = Command::new(&self.mixer)
             .arg("--tray")
             .env("RUSTYMIX_CONFIG_DIR", &self.dir)
+            .env("RUST_LOG", "rustymix=debug")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log)
@@ -314,7 +315,7 @@ fn main() -> Result<()> {
     let (plays, records) = (devices(eRender)?, devices(eCapture)?);
     let end = |name: &str| Some(name.split_once(" (")?.1.to_string());
     let cables = |list: Vec<(String, String, IMMDevice)>| {
-        list.into_iter().filter(|d| d.1.contains("VB-Audio") && !d.1.contains("16 Ch")).collect::<Vec<_>>()
+        list.into_iter().filter(|d| d.1.contains("VB-Audio") && !d.1.contains("16")).collect::<Vec<_>>()
     };
     let (plays, records) = (cables(plays), cables(records));
     let room = plays.iter().find(|d| d.0 == id);
