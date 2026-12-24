@@ -37,6 +37,12 @@ mod imp {
         }
     }
 
+    /// Says something without a window of our own.
+    pub fn tell(text: &str) {
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MessageBoxW};
+        unsafe { MessageBoxW(None, &windows::core::HSTRING::from(text), w!("RustyMix"), MB_ICONWARNING) };
+    }
+
     /// Hides or restores the existing HWND without destroying GPUI's window state.
     pub fn set_window_visible(hwnd: isize, visible: bool) {
         if hwnd == 0 { return; }
@@ -67,6 +73,10 @@ mod imp {
 mod imp {
     pub fn single_instance(_on_show: impl Fn() + Send + 'static) -> bool {
         true
+    }
+
+    pub fn tell(text: &str) {
+        eprintln!("{text}");
     }
 
     pub fn set_window_visible(_hwnd: isize, _visible: bool) {}

@@ -209,6 +209,23 @@ pub fn request(shared: Shared, devices: Vec<String>) {
     });
 }
 
+/// Whether there is anything of the engine on this PC, also what a setup that failed has left.
+fn remains() -> bool {
+    let keys = [ROOT_PARENT.into(), format!(r"{CLASSES}\{}", place::clsid()), format!(r"{EFFECTS}\{}", place::clsid())];
+    keys.iter().any(|k| LOCAL_MACHINE.open(k).is_ok()) || place::program().exists() || place::data().exists()
+}
+/// Takes the engine off every device and out of Windows. Asks the user only if there is something to take out.
+pub fn remove_all() -> Done {
+    if !remains() {
+        return Ok(());
+    }
+    elevated("--engine")?;
+    if remains() {
+        return Err("Windows still holds on to a part of the engine. Restart the PC and uninstall again".into());
+    }
+    Ok(())
+}
+
 fn elevated(arguments: &str) -> Done {
     let exe = std::env::current_exe().say("finding RustyMix")?;
     let (file, arguments) = (HSTRING::from(exe.as_path()), HSTRING::from(arguments));

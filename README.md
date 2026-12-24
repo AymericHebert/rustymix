@@ -65,6 +65,32 @@ Enable **Headset → Use the SteelSeries ChatMix wheel** for an Arctis 7+, 7P+, 
 - **Close to tray** keeps the mix active after you close the window. Use **Quit** to restore each app’s own volume, including hidden apps.
 - Settings and app assignments are saved in `%APPDATA%\rustymix\config.json`.
 
+## Uninstall
+
+Open **Settings → Uninstall…** and click **Uninstall now**. If the headset EQ or the microphone is set up, Windows asks for permission once and the sound stops for a few seconds. RustyMix then closes and deletes itself. Delete the ZIP you downloaded yourself.
+
+If the window does not open, quit RustyMix from the notification area and run `rustymix.exe --uninstall`, which does the same without asking first. If you have already deleted the program, download it again and uninstall from there.
+
+| What RustyMix adds | Where | When |
+| --- | --- | --- |
+| The program, `README.md` and `LICENSE` | The folder you extracted | Always |
+| Settings, saved EQs and profiles | `%APPDATA%\rustymix` | Always |
+| Start with Windows | `rustymix` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | If you turn it on |
+| Volume and output of each app | Windows' own Volume mixer | While apps play |
+| The audio engine, one DLL | `C:\Program Files\RustyMix` | With the headset EQ or the microphone set up |
+| The settings the engine reads | `C:\ProgramData\RustyMix` | The same |
+| The engine's registration and notes for undoing it | `HKLM\SOFTWARE\RustyMix`, and the class `{2A6E2BC9-93FD-4334-AE31-7BD13D26A7F7}` in `HKLM\SOFTWARE\Classes\CLSID` and `…\AudioEngine\AudioProcessingObjects` | The same |
+| An entry in the effects of the headset and the microphone | `FxProperties` of the device in `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio` | The same |
+| `DisableProtectedAudioDG` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio` | The same, unless it was on already |
+
+There is no driver, no service and no scheduled task. Uninstalling removes all of the above and puts back what was there before, with these exceptions:
+
+- An app that is closed at that moment can keep the volume and output RustyMix last gave it. The uninstaller names those apps, so you can open them first. You can also reset them in Windows under **System → Sound → Volume mixer**.
+- `DisableProtectedAudioDG` stays on if Equalizer APO or rustyeq is installed, because they need it too.
+- On PCs where even an administrator may not change a device's effects, the setup gives administrators that right, and they keep it.
+- Settings of other Windows accounts that used RustyMix stay in their `%APPDATA%\rustymix`.
+- A virtual cable such as VB-CABLE is a separate program with its own uninstaller.
+
 ## Build from source
 
 Install [stable Rust](https://rustup.rs/) and the Visual Studio Build Tools with **Desktop development with C++** and a Windows SDK. From the repository root, run

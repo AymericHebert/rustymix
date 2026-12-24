@@ -119,7 +119,8 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
                 {
                     let _ = r.apply(s.pid, &s.key, "");
                 }
-                let back = config.app_volume(&s.key);
+                // (one that was never seen before has been left alone)
+                let Some(back) = config.app_volume.get(&s.key).map(|v| v.clamp(0., 1.)) else { continue };
                 let _ = unsafe { s.volume.SetMasterVolume(back, &OUR_CONTEXT) };
             }
             if let Some(r) = &mut router {

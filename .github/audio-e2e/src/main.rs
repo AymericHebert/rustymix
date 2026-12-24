@@ -263,7 +263,10 @@ impl Lab {
     }
     /// The first tone when it comes from a `call`, such as Discord's, or a `movie`.
     fn hear_as(&self, kind: &str) -> Result<f64> {
-        let app = self.app("voice.exe", &self.ends[0], kind, TONES[0]);
+        self.hear_app("voice.exe", kind)
+    }
+    fn hear_app(&self, name: &str, kind: &str) -> Result<f64> {
+        let app = self.app(name, &self.ends[0], kind, TONES[0]);
         let ear = Ear::new(open(&self.end(1, eCapture)?, false)?)?;
         sleep(2000);
         let sound = ear.listen(1000)?;
@@ -321,6 +324,73 @@ impl Lab {
                 String::from_utf8_lossy(&out.stdout).into_owned()
             })
             .concat()
+    }
+    /// Installs RustyMix as a user would, with everything it can put on a PC, and has it uninstall itself.
+    fn uninstall(&mut self, g0: f64, before: &str) -> Result<()> {
+        let folder = self.dir.join("RustyMix 100% & (co) %TEMP%");
+        let settings = PathBuf::from(std::env::var_os("APPDATA").unwrap()).join("rustymix");
+        assert!(!settings.exists(), "RustyMix is in use here");
+        for dir in [&folder, &settings] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let exe = folder.join("rustymix.exe");
+        std::fs::copy(&self.mixer, &exe).unwrap();
+        for text in ["README.md", "LICENSE"] {
+            std::fs::copy(Path::new("../..").join(text), folder.join(text)).unwrap();
+        }
+        let config = format!(
+            r#"{{"start_with_windows":true,"start_hidden":true,"channels":[{{"volume":0.25,"muted":false}},{{}},{{}},{{}}],
+            "studio":{{"headset":{{"output":{:?}}},"strips":[{{}},{{}},{{}},{{}},{{"source":{:?}}}]}}}}"#,
+            self.ends[0], self.ends[2],
+        );
+        std::fs::write(settings.join("config.json"), config).unwrap();
+        self.engine(&[0, 2]);
+        let start = |arg: &str| Command::new(&exe).arg(arg).env("RUST_LOG", "rustymix=info").spawn().unwrap();
+        let mixer = Kid(start("--tray"));
+        sleep(4000);
+        let quiet = self.hear_app("quiet.exe", "tone")?;
+        self.check("level of an app turned down, dB", quiet - g0, -12.2..=-11.9);
+        // An app that is open when RustyMix goes. (Not asked to quit, which would give the volumes back already.)
+        let app = self.app("quiet.exe", &self.ends[0], "tone", TONES[0]);
+        sleep(2000);
+        mixer.kill();
+        let run = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        let there = |key: &str, more: &[&str]| Command::new("reg").arg("query").arg(key).args(more).output().unwrap().status.success();
+        self.check("starts with Windows", there(run, &["/v", "rustymix"]) as u8 as f64, 1. ..=1.);
+
+        let (since, mut gone) = (Instant::now(), start("--uninstall"));
+        let code = loop {
+            match gone.try_wait().unwrap() {
+                Some(status) => break status.code().unwrap_or(-1),
+                None if since.elapsed() > Duration::from_secs(60) => {
+                    let _ = gone.kill();
+                    break -2;
+                }
+                None => sleep(100),
+            }
+        };
+        println!("     uninstalling took {:.1} s", since.elapsed().as_secs_f64());
+        self.check("uninstall exit code", code as f64, 0. ..=0.);
+        app.kill();
+        sleep(4000);
+        let level = self.hear_app("quiet.exe", "tone")?;
+        self.check("level of that app afterwards, dB", level - g0, -0.1..=0.1);
+        self.check("registry changed", (self.registry() != before) as u8 as f64, 0. ..=0.);
+        let class = "{2A6E2BC9-93FD-4334-AE31-7BD13D26A7F7}";
+        let mut left: Vec<String> = [
+            r"HKLM\SOFTWARE\RustyMix".to_string(),
+            format!(r"HKLM\SOFTWARE\Classes\CLSID\{class}"),
+            format!(r"HKLM\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\{class}"),
+        ]
+        .into_iter()
+        .filter(|k| there(k, &[]))
+        .collect();
+        left.extend(there(run, &["/v", "rustymix"]).then(|| "the start with Windows".into()));
+        let folders = [Path::new(r"C:\Program Files\RustyMix"), Path::new(r"C:\ProgramData\RustyMix"), &settings, &folder];
+        left.extend(folders.iter().filter(|p| p.exists()).map(|p| p.display().to_string()));
+        println!("     left: {left:?}");
+        self.check("things left", left.len() as f64, 0. ..=0.);
+        Ok(())
     }
     fn check(&mut self, what: &str, got: f64, want: std::ops::RangeInclusive<f64>) {
         let ok = want.contains(&got);
@@ -446,6 +516,9 @@ fn main() -> Result<()> {
     lab.check("registry changed", (after != before) as u8 as f64, 0. ..=0.);
     let left = [r"C:\Program Files\RustyMix", r"C:\ProgramData\RustyMix"].iter().filter(|p| Path::new(p).exists()).count();
     lab.check("folders left", left as f64, 0. ..=0.);
+
+    println!("\n# uninstalled");
+    lab.uninstall(g0, &before)?;
 
     println!("\n{}", std::fs::read_to_string(lab.dir.join("log.txt")).unwrap_or_default());
     if lab.failed.is_empty() {

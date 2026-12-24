@@ -238,6 +238,8 @@ pub struct MixerWindow {
     studio: StudioUi,
     shared: Shared,
     page: Page,
+    /// The uninstall button was clicked, and what it does is being shown.
+    uninstalling: bool,
     drag: Option<CardDrag>,
     landing: Option<Landing>,
     columns: [MeasuredBounds; 4],
@@ -298,6 +300,7 @@ impl MixerWindow {
             studio,
             shared,
             page: Page::Mixer,
+            uninstalling: false,
             drag: None,
             landing: None,
             columns: Default::default(),
@@ -1290,6 +1293,7 @@ impl MixerWindow {
                             .on_click(|_, _, cx| crate::shutdown(cx)),
                     ),
             )
+            .child(self.uninstall_tile(f, p, cx))
     }
 }
 

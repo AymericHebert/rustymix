@@ -17,6 +17,7 @@ mod shared;
 mod studio;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod streams;
+mod uninstall;
 mod profiles;
 mod window;
 
@@ -27,6 +28,9 @@ mod setup;
 #[cfg(not(windows))]
 mod setup {
     pub fn request(_: crate::shared::Shared, _: Vec<String>) {}
+    pub fn remove_all() -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[cfg(windows)]
@@ -88,6 +92,10 @@ fn main() {
         }
     }
 
+    if std::env::args().nth(1).as_deref() == Some("--uninstall") {
+        std::process::exit(uninstall_now());
+    }
+
     let config = shared::load_config();
     if config.start_with_windows {
         // (the program's folder changes with each update: point Windows at this one)
@@ -96,13 +104,9 @@ fn main() {
     let hidden = std::env::args().any(|a| a == "--tray") && config.start_hidden;
     let shared = Shared::new(config);
 
+    start_audio(&shared);
     #[cfg(windows)]
-    {
-        audio::spawn(shared.clone());
-        headset::spawn(shared.clone());
-    }
-    #[cfg(not(windows))]
-    demo::spawn(shared.clone());
+    headset::spawn(shared.clone());
 
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
@@ -148,10 +152,39 @@ fn main() {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 save_if_changed(&shared, cx.background_executor()).await;
+                if shared.lock().uninstalled {
+                    cx.update(shutdown);
+                    return;
+                }
             }
         })
         .detach();
     });
+}
+
+fn start_audio(shared: &Shared) {
+    #[cfg(windows)]
+    audio::spawn(shared.clone());
+    #[cfg(not(windows))]
+    demo::spawn(shared.clone());
+}
+
+/// `rustymix --uninstall`: what the button in Settings does, for when the window does not open. Gives the exit code.
+fn uninstall_now() -> i32 {
+    let shared = Shared::new(shared::load_config());
+    // (it only gives the volumes back)
+    shared.lock().restore_and_stop = true;
+    start_audio(&shared);
+    match uninstall::begin(&shared) {
+        Ok(()) => {
+            uninstall::erase();
+            0
+        }
+        Err(e) => {
+            platform::tell(&format!("RustyMix is not uninstalled. {e}."));
+            1
+        }
+    }
 }
 
 /// Marks that the notification-area icon exists (closing the window then keeps the program).
@@ -162,7 +195,7 @@ impl Global for TrayPresent {}
 async fn save_if_changed(shared: &Shared, executor: &BackgroundExecutor) {
     let config = {
         let mut s = shared.lock();
-        if !s.dirty {
+        if !s.dirty || s.uninstalled {
             return;
         }
         s.dirty = false;
@@ -237,8 +270,12 @@ pub fn shutdown(cx: &mut App) {
         while !shared.lock().stopped && since.elapsed() < Duration::from_millis(1500) {
             cx.background_executor().timer(Duration::from_millis(20)).await;
         }
-        shared.lock().dirty = true;
-        save_if_changed(&shared, cx.background_executor()).await;
+        if shared.lock().uninstalled {
+            cx.background_executor().spawn(async { uninstall::erase() }).await;
+        } else {
+            shared.lock().dirty = true;
+            save_if_changed(&shared, cx.background_executor()).await;
+        }
         cx.update(|cx| cx.quit());
     })
     .detach();

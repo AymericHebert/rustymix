@@ -791,6 +791,53 @@ impl MixerWindow {
             })
     }
 
+    pub(super) fn uninstall_tile(&self, f: &Frame, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let asked = self.uninstalling;
+        let note = |text: String| div().text_xs().text_color(p.text_secondary).child(text);
+        tile(p)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_sm().child("Uninstall RustyMix"))
+                            .child(note("Take RustyMix and everything it has added to Windows off this PC.".into())),
+                    )
+                    .when(!asked, |el| el.child(button("uninstall", "Uninstall…", false, p, cx, |t| t.uninstalling = true))),
+            )
+            .when(asked && f.setting_up, |el| el.child(note("Waiting for Windows. RustyMix closes when it is done.".into())))
+            .when(asked && !f.setting_up, |el| {
+                let missed = crate::uninstall::missed(&self.shared.lock());
+                let program = std::env::current_exe().map(|e| e.display().to_string()).unwrap_or_default();
+                el.child(note(format!(
+                    "This deletes the headset EQ and microphone processing, your settings, saved EQs and profiles, and {program}. \
+                     Every open app gets its own volume and output back. If the headset EQ or the microphone is set up, Windows asks \
+                     for permission and the sound stops for a few seconds."
+                )))
+                .when(!missed.is_empty(), |el| {
+                    let more = if missed.len() > 6 { format!(" and {} more", missed.len() - 6) } else { String::new() };
+                    el.child(note(format!(
+                        "Not open now: {}{more}. Open them first, or Windows may keep the volume and output RustyMix gave them. \
+                         You can also reset those in Windows' Volume mixer later.",
+                        missed.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
+                    )))
+                })
+                .when_some(f.setup_error.clone(), |el, e| el.child(div().text_xs().text_color(p.danger).child(e)))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(button("uninstall-now", "Uninstall now", true, p, cx, |t| crate::uninstall::request(t.shared.clone())))
+                        .child(button("uninstall-not", "Cancel", false, p, cx, |t| t.uninstalling = false)),
+                )
+            })
+    }
+
     pub(super) fn mic_page(&self, f: &Frame, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let voice = &f.config.studio.voice;
         let send = &f.config.studio.strips[MIC].output;

@@ -135,6 +135,8 @@ pub struct State {
     pub restore_and_stop: bool,
     /// The engine has done that.
     pub stopped: bool,
+    /// Nothing is left but the settings and the program, which go when the app ends.
+    pub uninstalled: bool,
 }
 
 impl State {
