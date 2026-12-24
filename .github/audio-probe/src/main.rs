@@ -68,6 +68,29 @@ unsafe fn rms(c: &IAudioClient) -> Result<f64> { unsafe {
     let v = &v[v.len() * 2 / 3..];
     Ok((v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt())
 } }
+/// Level of the 1 kHz tone, and everything that is not that tone relative to it.
+unsafe fn quality(c: &IAudioClient, gain: f64) -> Result<(f64, f64)> { unsafe {
+    rms(c)?;
+    let cap: IAudioCaptureClient = c.GetService()?;
+    let mut v = Vec::new();
+    while v.len() < 24000 {
+        while cap.GetNextPacketSize()? > 0 {
+            let (mut d, mut n, mut f) = (std::ptr::null_mut(), 0, 0);
+            cap.GetBuffer(&mut d, &mut n, &mut f, None, None)?;
+            for i in 0..n as usize { v.push(d.cast::<f32>().add(2 * i).read_unaligned() as f64 * gain) }
+            cap.ReleaseBuffer(n)?;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let v = &v[..24000];
+    let (mut a, mut b) = (0., 0.);
+    let w = std::f64::consts::TAU * 1000. / 48000.;
+    for (i, x) in v.iter().enumerate() { a += x * (w * i as f64).sin(); b += x * (w * i as f64).cos() }
+    a *= 2. / v.len() as f64; b *= 2. / v.len() as f64;
+    let e = v.iter().enumerate().map(|(i, x)| (x - a * (w * i as f64).sin() - b * (w * i as f64).cos()).powi(2)).sum::<f64>() / v.len() as f64;
+    let level = (a * a + b * b).sqrt() / 2f64.sqrt();
+    Ok((level, 20. * (e.sqrt() / level).log10()))
+} }
 unsafe fn tone() -> Result<()> { unsafe {
     let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
     let c = endpoint(&e.GetDefaultAudioEndpoint(eRender, eConsole)?, 0)?;
@@ -136,28 +159,17 @@ fn main() -> Result<()> { unsafe {
         println!("session volume still reads {}", v.GetMasterVolume()?);
         for i in 0..n { c.SetChannelVolume(i, 1., null)? }
         v.SetMasterVolume(1.0, null)?; show("all restored")?;
-        // Does the silence outlive the app, and can a kept reference lift it once the app is gone?
-        for lift in [false, true] {
-            let s = session(&d, kid.id())?;
-            let (c, v): (IChannelAudioVolume, ISimpleAudioVolume) = (s.cast()?, s.cast()?);
-            for i in 0..2 { c.SetChannelVolume(i, 0., null)? }
-            v.SetMasterVolume(0.4, null)?;
-            std::thread::sleep(Duration::from_secs(1));
-            kid.kill().unwrap(); kid.wait().unwrap();
-            std::thread::sleep(Duration::from_secs(1));
-            println!("app gone, state {:?}", s.GetState());
-            if lift {
-                println!("lifting: {:?} {:?} {:?}", c.SetChannelVolume(0, 1., null), c.SetChannelVolume(1, 1., null), v.SetMasterVolume(1., null));
-            }
-            drop((c, v, s));
-            std::thread::sleep(Duration::from_secs(1));
-            kid = child();
-            let s = session(&d, kid.id())?;
-            let c: IChannelAudioVolume = s.cast()?;
-            println!("lift {lift}: after app restart channel {} session {} audible {:.6}", c.GetChannelVolume(0)?,
-                s.cast::<ISimpleAudioVolume>()?.GetMasterVolume()?, rms(&out)?);
-            for i in 0..2 { c.SetChannelVolume(i, 1., null)? }
+        // The copy is post-volume. How faithful is it after a deep cut and the matching gain?
+        for (cut, vol) in [(1f32, 1f32), (1e-2, 1.), (1e-3, 1.), (1e-4, 1.), (1e-5, 1.), (1e-4, 0.5), (1e-4, 0.03)] {
+            for i in 0..n { c.SetChannelVolume(i, cut, null)? }
+            v.SetMasterVolume(vol, null)?;
+            std::thread::sleep(Duration::from_millis(300));
+            let (level, noise) = quality(&app, 1. / cut as f64)?;
+            println!("cut {cut:e} vol {vol}: reads {:e}  rebuilt {level:.6} (want {:.6})  noise {noise:.1} dB  still audible {:.8}",
+                c.GetChannelVolume(0)?, 0.1767767 * vol as f64, rms(&out)?);
         }
+        for i in 0..n { c.SetChannelVolume(i, 1., null)? }
+        v.SetMasterVolume(1., null)?;
     }
     kid.kill().unwrap();
     Ok(())
