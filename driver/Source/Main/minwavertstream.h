@@ -87,8 +87,6 @@ protected:
     BYTE*                       m_pDmaBuffer;
     ULONG                       m_ulNotificationsPerBuffer;
     KSSTATE                     m_KsState;
-    PKTIMER                     m_pTimer;
-    PRKDPC                      m_pDpc;
     ULONGLONG                   m_ullPlayPosition;
     ULONGLONG                   m_ullWritePosition;
     ULONGLONG                   m_ullLinearPosition;
@@ -103,11 +101,6 @@ protected:
     ULONGLONG                   m_hnsDPCTimeCarryForward;
     ULONG                       m_byteDisplacementCarryForward;
     ULONG                       m_ulDmaMovementRate;
-    BOOL                        m_bLfxEnabled;
-    PBOOL                       m_pbMuted;
-    PLONG                       m_plVolumeLevel;
-    PLONG                       m_plPeakMeter;
-    PWAVEFORMATEXTENSIBLE       m_pWfExt;
     ULONG                       m_ulContentId;
     GUID                        m_SignalProcessingMode;
     BOOLEAN                     m_bEoSReceived;

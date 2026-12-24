@@ -53,6 +53,13 @@ Return Value:
 --*/
 {
     PAGED_CODE();
+    // Stop and drain this stream's callback before releasing any state it uses.
+    if (m_pNotificationTimer)
+    {
+        ExDeleteTimer(m_pNotificationTimer, TRUE, TRUE, NULL);
+        m_pNotificationTimer = NULL;
+    }
+
     if (NULL != m_pMiniport)
     {
 
@@ -66,57 +73,6 @@ Return Value:
         m_pMiniport->Release();
         m_pMiniport = NULL;
     }
-
-    if (m_pDpc)
-    {
-        ExFreePoolWithTag( m_pDpc, MINWAVERTSTREAM_POOLTAG );
-        m_pDpc = NULL;
-    }
-
-    if (m_pTimer)
-    {
-        ExFreePoolWithTag( m_pTimer, MINWAVERTSTREAM_POOLTAG );
-        m_pTimer = NULL;
-    }
-
-    if (m_pbMuted)
-    {
-        ExFreePoolWithTag( m_pbMuted, MINWAVERTSTREAM_POOLTAG );
-        m_pbMuted = NULL;
-    }
-
-    if (m_plVolumeLevel)
-    {
-        ExFreePoolWithTag( m_plVolumeLevel, MINWAVERTSTREAM_POOLTAG );
-        m_plVolumeLevel = NULL;
-    }
-
-    if (m_plPeakMeter)
-    {
-        ExFreePoolWithTag( m_plPeakMeter, MINWAVERTSTREAM_POOLTAG );
-        m_plPeakMeter = NULL;
-    }
-
-    if (m_pWfExt)
-    {
-        ExFreePoolWithTag( m_pWfExt, MINWAVERTSTREAM_POOLTAG );
-        m_pWfExt = NULL;
-    }
-    if (m_pNotificationTimer)
-    {
-        ExDeleteTimer
-        (
-            m_pNotificationTimer,
-            TRUE, // Cancel the timer if it is currently set.
-            TRUE, // Wait for the timer to finish expiring and for any callback to a ExTimerCallback routine to finish.
-            NULL
-         );
-    }
-
-    // Since we just cancelled the notification timer, wait for all queued
-    // DPCs to complete before we free the notification DPC.
-    //
-    KeFlushQueuedDpcs();
 
     DPF_ENTER(("[CMiniportWaveRTStream::~CMiniportWaveRTStream]"));
 } // ~CMiniportWaveRTStream
@@ -171,8 +127,6 @@ Return Value:
     m_pDmaBuffer = NULL;
     m_ulNotificationsPerBuffer = 0;
     m_KsState = KSSTATE_STOP;
-    m_pTimer = NULL;
-    m_pDpc = NULL;
     m_llPacketCounter = 0;
     m_ullPlayPosition = 0;
     m_ullWritePosition = 0;
@@ -182,11 +136,6 @@ Return Value:
     m_hnsDPCTimeCarryForward = 0;
     m_ulDmaMovementRate = 0;
     m_byteDisplacementCarryForward = 0;
-    m_bLfxEnabled = FALSE;
-    m_pbMuted = NULL;
-    m_plVolumeLevel = NULL;
-    m_plPeakMeter = NULL;
-    m_pWfExt = NULL;
     m_ullLinearPosition = 0;
     m_ullPresentationPosition = 0;
     m_ulContentId = 0;
@@ -227,44 +176,9 @@ Return Value:
         return STATUS_INVALID_PARAMETER;
     }
     m_pMiniport->AddRef();
-    if (!NT_SUCCESS(ntStatus))
-    {
-        return ntStatus;
-    }
     m_ulPin = Pin_;
     m_bCapture = Capture_;
     m_ulDmaMovementRate = pWfEx->nAvgBytesPerSec;
-
-    m_pDpc = (PRKDPC)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(KDPC), MINWAVERTSTREAM_POOLTAG);
-    if (!m_pDpc)
-    {
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    m_pWfExt = (PWAVEFORMATEXTENSIBLE)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(WAVEFORMATEX) + pWfEx->cbSize, MINWAVERTSTREAM_POOLTAG);
-    if (m_pWfExt == NULL)
-    {
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-    RtlCopyMemory(m_pWfExt, pWfEx, sizeof(WAVEFORMATEX) + pWfEx->cbSize);
-
-    m_pbMuted = (PBOOL)ExAllocatePool2(POOL_FLAG_NON_PAGED, m_pWfExt->Format.nChannels * sizeof(BOOL), MINWAVERTSTREAM_POOLTAG);
-    if (m_pbMuted == NULL)
-    {
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    m_plVolumeLevel = (PLONG)ExAllocatePool2(POOL_FLAG_NON_PAGED, m_pWfExt->Format.nChannels * sizeof(LONG), MINWAVERTSTREAM_POOLTAG);
-    if (m_plVolumeLevel == NULL)
-    {
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    m_plPeakMeter = (PLONG)ExAllocatePool2(POOL_FLAG_NON_PAGED, m_pWfExt->Format.nChannels * sizeof(LONG), MINWAVERTSTREAM_POOLTAG);
-    if (m_plPeakMeter == NULL)
-    {
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
 
     // Do not forward an unexpected sample layout.
     if (pWfEx->nBlockAlign != MicPipe::Frame || pWfEx->nChannels != 2 ||
@@ -378,7 +292,7 @@ NTSTATUS CMiniportWaveRTStream::AllocateBufferWithNotification
 
     ULONG ulBufferDurationMs = 0;
 
-    if ( (0 == RequestedSize_) || (RequestedSize_ < m_pWfExt->Format.nBlockAlign) )
+    if ( (0 == RequestedSize_) || (RequestedSize_ < MicPipe::Frame) )
     {
         return STATUS_UNSUCCESSFUL;
     }
@@ -388,7 +302,7 @@ NTSTATUS CMiniportWaveRTStream::AllocateBufferWithNotification
         return STATUS_INVALID_PARAMETER;
     }
 
-    RequestedSize_ -= RequestedSize_ % (m_pWfExt->Format.nBlockAlign);
+    RequestedSize_ -= RequestedSize_ % (MicPipe::Frame);
 
     PHYSICAL_ADDRESS highAddress;
     highAddress.HighPart = 0;
@@ -417,9 +331,15 @@ NTSTATUS CMiniportWaveRTStream::AllocateBufferWithNotification
     //  A WaveRT miniport driver should not require software access to the audio buffer itself."
     //
     m_pDmaBuffer = (BYTE*)m_pPortStream->MapAllocatedPages(pBufferMdl, MmCached);
+    if (!m_pDmaBuffer)
+    {
+        m_pPortStream->FreePagesFromMdl(pBufferMdl);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlZeroMemory(m_pDmaBuffer, RequestedSize_);
     m_ulNotificationsPerBuffer = NotificationCount_;
     m_ulDmaBufferSize = RequestedSize_;
-    ulBufferDurationMs = (RequestedSize_ * 1000) / m_ulDmaMovementRate;
+    ulBufferDurationMs = static_cast<ULONG>((RequestedSize_ * 1000ULL) / m_ulDmaMovementRate);
     m_ulNotificationIntervalMs = ulBufferDurationMs / NotificationCount_;
 
     *AudioBufferMdl_ = pBufferMdl;
@@ -619,12 +539,12 @@ _Out_   MEMORY_CACHING_TYPE    *CacheType_
 {
     PAGED_CODE();
 
-    if ((0 == RequestedSize_) || (RequestedSize_ < m_pWfExt->Format.nBlockAlign))
+    if ((0 == RequestedSize_) || (RequestedSize_ < MicPipe::Frame))
     {
         return STATUS_UNSUCCESSFUL;
     }
 
-    RequestedSize_ -= RequestedSize_ % (m_pWfExt->Format.nBlockAlign);
+    RequestedSize_ -= RequestedSize_ % (MicPipe::Frame);
 
     PHYSICAL_ADDRESS highAddress;
     highAddress.HighPart = 0;
@@ -653,6 +573,12 @@ _Out_   MEMORY_CACHING_TYPE    *CacheType_
     //  A WaveRT miniport driver should not require software access to the audio buffer itself."
     //
     m_pDmaBuffer = (BYTE*)m_pPortStream->MapAllocatedPages(pBufferMdl, MmCached);
+    if (!m_pDmaBuffer)
+    {
+        m_pPortStream->FreePagesFromMdl(pBufferMdl);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlZeroMemory(m_pDmaBuffer, RequestedSize_);
 
     m_ulDmaBufferSize = RequestedSize_;
     m_ulNotificationsPerBuffer = 0;
@@ -994,7 +920,7 @@ NTSTATUS CMiniportWaveRTStream::GetPresentationPosition(_Out_  KSAUDIO_PRESENTAT
         return status;
     }
 
-    _pPresentationPosition->u64PositionInBlocks = ullPresentationPosition * m_pWfExt->Format.nSamplesPerSec / m_pWfExt->Format.nAvgBytesPerSec;
+    _pPresentationPosition->u64PositionInBlocks = ullPresentationPosition / MicPipe::Frame;
     _pPresentationPosition->u64QPCPosition = (UINT64)timeStamp.QuadPart;
 
     return STATUS_SUCCESS;
@@ -1066,8 +992,7 @@ NTSTATUS CMiniportWaveRTStream::SetState
     NTSTATUS        ntStatus        = STATUS_SUCCESS;
     KIRQL oldIrql;
 
-    // Spew an event for a pin state change request from portcls
-    //Event type: eMINIPORT_PIN_STATE
+    // Do not retain voice data across pause, disconnect or stop.
     if (m_KsState == KSSTATE_RUN && State_ != KSSTATE_RUN)
     {
         SetMicRunning(m_bCapture != FALSE, false);
@@ -1291,8 +1216,7 @@ ByteDisplacement - # of bytes to process.
     ByteDisplacement -= skipped;
     ULONG bufferOffset = static_cast<ULONG>((m_ullLinearPosition + skipped) % m_ulDmaBufferSize);
 
-    // Normally this will loop no more than once for a single wrap, but if
-    // many bytes have been displaced then this may loops many times.
+    // Limit each locked section to at most 10 ms of PCM.
     while (ByteDisplacement > 0)
     {
         ULONG runWrite = min(min(ByteDisplacement, m_ulDmaBufferSize - bufferOffset), 1920UL);
@@ -1331,8 +1255,7 @@ ByteDisplacement - # of bytes to process.
     ByteDisplacement -= skipped;
     ULONG bufferOffset = static_cast<ULONG>((m_ullLinearPosition + skipped) % m_ulDmaBufferSize);
 
-    // Normally this will loop no more than once for a single wrap, but if
-    // many bytes have been displaced then this may loops many times.
+    // Limit each locked section to at most 10 ms of PCM.
     while (ByteDisplacement > 0)
     {
         ULONG runWrite = min(min(ByteDisplacement, m_ulDmaBufferSize - bufferOffset), 1920UL);
