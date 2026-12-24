@@ -79,6 +79,14 @@ pub struct Headset {
     pub charging: bool,
 }
 
+#[derive(Clone, Debug)]
+pub struct StreamRow {
+    pub key: String,
+    pub pid: u32,
+    pub peak: f32,
+    pub state: String,
+}
+
 pub enum MicChange {
     Level(f32),
     Mute(bool),
@@ -90,6 +98,7 @@ pub struct State {
     pub hardware: Option<(String, f32, bool, f32)>,
     pub devices: Vec<crate::studio::Device>,
     pub status: [String; 5],
+    pub streams: [Vec<StreamRow>; 4],
     pub mic_peak: f32,
     pub monitor_until: Option<std::time::Instant>,
     pub catalog: crate::profiles::Catalog,

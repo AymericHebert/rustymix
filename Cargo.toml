@@ -27,9 +27,12 @@ env_logger = "0.11"
 rf-glass = { git = "https://github.com/gelenmedya/rustyfiles", rev = "c9cc4c8a2d257e91e01d15694f2770c3b33ed28c" }
 hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
 tray-icon = "0.28"
+windows-core = "0.62"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Media_Audio",
+    "Win32_Media_Audio_Apo",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_Devices_FunctionDiscovery",
     "Win32_System_WinRT",
     "Win32_UI_Shell_PropertiesSystem",

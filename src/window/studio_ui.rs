@@ -214,6 +214,7 @@ impl MixerWindow {
             match (i == MIC, source) {
                 (true, true) => "Select mic",
                 (true, false) => "Send off",
+                (false, true) if strip.per_app => "Off · meter only",
                 (false, true) => "No effects bus",
                 _ => "App device",
             }
@@ -252,6 +253,10 @@ impl MixerWindow {
             (true, false) => (
                 "Processed mic output",
                 "Select RustyMix Microphone or the playback end of a dedicated virtual cable. Never select speakers.",
+            ),
+            (false, true) if f.config.studio.strips[i].per_app => (
+                "Per-app EQ bus",
+                "Use the same silent playback device on all Per-app EQ strips. Keep it separate from the mic send and the Windows default. Off runs meters only.",
             ),
             (false, true) => (
                 "Effects bus",
@@ -662,6 +667,44 @@ impl MixerWindow {
                         el.child(button("mic-setup", "Microphone", false, p, cx, |t| t.page = Page::Microphone))
                     }),
             )
+            .when(i != MIC, |el| {
+                let details = if !strip.per_app {
+                    "Enable to share one silent bus across categories on Windows 11."
+                } else if strip.source.is_empty() {
+                    "Meter only · EQ runs on a copy. Select a silent bus and final output to hear it."
+                } else {
+                    "Live EQ starts after Windows moves the app to the bus. Use Default in the app."
+                };
+                el.child(
+                    tile(p)
+                        .p_3()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                .child(toggle("Per-app EQ · beta", strip.per_app, cx, move |s, on| {
+                                    s.strips[i].per_app = on
+                                }))
+                                .child(div().flex_1().text_xs().text_color(p.text_secondary).child(details)),
+                        )
+                        .when(strip.per_app, |panel| {
+                            panel.children(f.streams[i].iter().map(|r| {
+                                let level = if r.peak > 0.0001 { 20. * r.peak.log10() } else { -80. };
+                                let db = if level <= -80. { "−∞ dB".to_owned() } else { format!("{level:.1} dB") };
+                                h_flex()
+                                    .gap_3()
+                                    .text_xs()
+                                    .child(div().w(px(148.)).truncate().child(crate::model::display_name(&r.key)))
+                                    .child(div().w(px(80.)).text_color(p.text_secondary).child(format!("PID {}", r.pid)))
+                                    .child(div().flex_1().child(bar(p.track(), tint, (level + 60.) / 60., px(6.))))
+                                    .child(div().w(px(68.)).text_color(p.text_secondary).child(db))
+                                    .child(div().w(px(218.)).truncate().child(r.state.clone()))
+                            }))
+                        }),
+                )
+            })
     }
 
     pub(super) fn mic_page(&self, f: &Frame, p: &Palette, cx: &Context<Self>) -> impl IntoElement {

@@ -6260,6 +6260,7 @@ dependencies = [
  "toml 0.8.23",
  "tray-icon",
  "windows",
+ "windows-core",
 ]
 
 [[package]]
