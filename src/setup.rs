@@ -47,9 +47,30 @@ const CLASSES: &str = r"SOFTWARE\Classes\CLSID";
 const EFFECTS: &str = r"SOFTWARE\Classes\AudioEngine\AudioProcessingObjects";
 const ENHANCEMENTS_OFF: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
 const DEFAULT_MODE: &str = "{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}";
-/// The slots, in the order they are tried: everything the device plays, everything of one kind, one app's stream. Some drivers
-/// and versions of Windows ignore some of them.
-const SLOTS: [u32; 3] = [7, 6, 5];
+/// The slots, in the order they are tried. 7 is everything the device plays, 6 everything of one kind, 5 one app's stream; 2 and
+/// 1 are what older drivers have for 7 and 5. Which of them work depends on the driver and on Windows. `own` tells which slots
+/// the device came with something in.
+fn slots(mic: bool, own: impl Fn(u32) -> bool) -> &'static [u32] {
+    // Anything in a new slot makes Windows forget the old ones, and with them what the driver has there.
+    let old = (own(1) || own(2)) && !(5..=7).any(own);
+    match (mic, old) {
+        (true, true) => &[1],
+        (true, false) => &[5, 6, 7, 1],
+        (false, true) => &[2, 1],
+        (false, false) => &[7, 6, 5, 2, 1],
+    }
+}
+/// [`slots`] for a device that does not have the engine.
+fn slots_of(guid: &str) -> &'static [u32] {
+    let found = endpoint(guid);
+    let effects = found.as_ref().and_then(|(key, _)| LOCAL_MACHINE.open(format!(r"{key}\FxProperties")).ok());
+    let own = |slot| effects.as_ref().is_some_and(|e| in_slot(e, slot));
+    slots(found.as_ref().is_some_and(|(_, mic)| *mic), own)
+}
+fn in_slot(effects: &Key, slot: u32) -> bool {
+    effects.get_string(slot_value(slot)).is_ok_and(|c| !c.trim_matches(['{', '}', '0', '-']).is_empty())
+        || slot > 2 && effects.get_type(list_value(slot)).is_ok()
+}
 
 fn slot_value(slot: u32) -> String {
     format!("{{d04e05a6-594b-4fb6-a80d-01af5eed7d1d}},{slot}")
@@ -229,13 +250,15 @@ fn apply(devices: &[String]) -> Done {
     for device in devices {
         let guid = place::guid(device).ok_or(format!("{device} is not a device"))?;
         let (_, mic) = endpoint(&guid).ok_or("The device is no longer there")?;
-        wanted.push((guid, mic));
+        // (what cannot be used now says nothing about the engine later)
+        let usable = use_device(&guid, mic).is_ok();
+        wanted.push((guid, mic, usable));
     }
     let placed: Vec<String> =
         LOCAL_MACHINE.open(place::DEVICES).and_then(|k| Ok(k.keys()?.collect())).unwrap_or_default();
 
     let audio = Paused::begin()?;
-    for guid in placed.iter().filter(|g| !wanted.iter().any(|(w, _)| w.eq_ignore_ascii_case(g))) {
+    for guid in placed.iter().filter(|g| !wanted.iter().any(|(w, ..)| w.eq_ignore_ascii_case(g))) {
         take_off(guid)?;
     }
     if wanted.is_empty() {
@@ -246,23 +269,23 @@ fn apply(devices: &[String]) -> Done {
     }
     make_folders()?;
     register()?;
-    for (guid, _) in &wanted {
+    for (guid, ..) in &wanted {
         // One that is in place stays in the slot that worked.
         if matches!(health(guid), Health::Absent | Health::Broken(_)) {
             take_off(guid)?;
-            put_on(guid, SLOTS[0])?;
+            put_on(guid, slots_of(guid)[0])?;
         }
         let _ = std::fs::remove_file(place::status(guid));
     }
     audio.end()?;
 
     let mut failed = Ok(());
-    for (guid, mic) in &wanted {
-        while !starts(guid, *mic) {
+    for (guid, mic, usable) in &wanted {
+        while !works(guid, *mic, *usable) {
             let slot = LOCAL_MACHINE.open(note(guid)).and_then(|k| k.get_u32(SLOT)).say("reading the setup")?;
             let audio = Paused::begin()?;
             take_off(guid)?;
-            let next = SLOTS.iter().skip_while(|s| **s != slot).nth(1);
+            let next = slots_of(guid).iter().skip_while(|s| **s != slot).nth(1);
             if let Some(next) = next {
                 put_on(guid, *next)?;
             } else {
@@ -289,7 +312,7 @@ fn put_on(guid: &str, slot: u32) -> Done {
     }
     let effects = writable(&endpoint, &path)?;
     let (plain, list) = (slot_value(slot), list_value(slot));
-    let classes = effects.get_multi_string(&list).ok();
+    let classes = effects.get_multi_string(&list).ok().filter(|_| slot > 2);
     let original = if classes.is_some() { String::new() } else { effects.get_string(&plain).unwrap_or_default() };
     // The notes first: whatever fails after them can be undone.
     note.set_string(place::ORIGINAL, if is_ours(&original) { "" } else { &original }).say("noting the device's effect")?;
@@ -304,7 +327,7 @@ fn put_on(guid: &str, slot: u32) -> Done {
     }
     .say("adding the engine to the device")?;
     let modes = modes_value(slot);
-    if effects.get_type(&modes).is_err() {
+    if slot > 2 && effects.get_type(&modes).is_err() {
         note.set_u32(ADDED_MODES, 1).say("noting the modes")?;
         effects.set_multi_string(modes, &[DEFAULT_MODE.to_string()]).say("adding the engine's modes")?;
     }
@@ -627,10 +650,9 @@ fn reaches(service: SC_HANDLE, state: SERVICE_STATUS_CURRENT_STATE) -> Done {
     }
 }
 
-/// Uses the device for a moment, playing nothing, to see whether Windows starts the engine. A device that cannot be used just now
-/// (taken by a program for itself, or forbidden) gets the benefit of the doubt.
-fn starts(guid: &str, mic: bool) -> bool {
-    let use_it = || unsafe {
+/// Uses the device, playing nothing, until the result is dropped.
+fn use_device(guid: &str, mic: bool) -> windows::core::Result<IAudioClient> {
+    unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let device = devices.GetDevice(&HSTRING::from(format!("{{0.0.{}.00000000}}.{guid}", mic as u8)))?;
@@ -646,19 +668,38 @@ fn starts(guid: &str, mic: bool) -> bool {
             render.ReleaseBuffer(frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
         }
         client.Start()?;
-        windows::core::Result::Ok(client)
-    };
+        Ok(client)
+    }
+}
+
+/// Whether Windows starts the engine when the device is used, and the device still works with it. One that could not be used
+/// before either (taken by a program for itself, or forbidden) gets the benefit of the doubt.
+fn works(guid: &str, mic: bool, usable: bool) -> bool {
     let status = place::status(guid);
     let (began, mut client) = (Instant::now(), None);
     // (devices come back a moment after the service)
     while began.elapsed() < Duration::from_secs(5) {
-        if status.exists() {
-            return true;
-        }
         if client.is_none() {
-            client = use_it().map_err(|e| eprintln!("using the device: {e}")).ok();
+            client = use_device(guid, mic).map_err(|e| eprintln!("using the device: {e}")).ok();
+        }
+        if client.is_some() && status.exists() {
+            return true;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    client.is_none()
+    client.is_none() && !usable
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_drivers_own_effects_decide_the_slots() {
+        let first = |mic, own: &[u32]| slots(mic, |s| own.contains(&s))[0];
+        assert_eq!((first(false, &[]), first(true, &[])), (7, 5));
+        // Old effects would be lost beside a new one, unless new ones have replaced them already.
+        assert_eq!((first(false, &[1, 2]), first(true, &[1])), (2, 1));
+        assert_eq!((first(false, &[1, 2, 5]), first(true, &[1, 6])), (7, 5));
+    }
 }

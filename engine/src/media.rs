@@ -29,6 +29,12 @@ impl Fmt {
         self.float && self.bits == 32 && self.channels > 0 && self.rate > 0
     }
 
+    /// Whether sound can go from one to the other as it is. The speaker layout does not matter: a program that describes its
+    /// stream the short way gives none, while the device's end has one.
+    pub fn same_sound(&self, other: &Fmt) -> bool {
+        Fmt { mask: 0, ..*self } == Fmt { mask: 0, ..*other }
+    }
+
     /// The same rate, channels and mask as float32: what we suggest in place of a format we cannot take.
     pub fn as_float32(&self) -> Fmt {
         Fmt { bits: 32, float: true, ..*self }

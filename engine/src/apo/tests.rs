@@ -23,14 +23,15 @@ fn format(rate: u32, channels: u16) -> Fmt {
     Fmt { rate, channels, bits: 32, float: true, mask: 0 }
 }
 fn with_locked(apo: &IAudioProcessingObject, f: Fmt, then: impl FnOnce(&IAudioProcessingObjectRT)) {
-    let end = || APO_CONNECTION_DESCRIPTOR {
+    let end = |mask| APO_CONNECTION_DESCRIPTOR {
         Type: APO_CONNECTION_BUFFER_TYPE_EXTERNAL,
         pBuffer: 0,
         u32MaxFrameCount: FRAMES as u32,
-        pFormat: ManuallyDrop::new(Some(media::media_type(f))),
+        pFormat: ManuallyDrop::new(Some(media::media_type(Fmt { mask, ..f }))),
         u32Signature: 0,
     };
-    let (mut a, mut b) = (end(), end());
+    // One end with a speaker layout and one without, as with a program that records.
+    let (mut a, mut b) = (end(3), end(0));
     let control: IAudioProcessingObjectConfiguration = apo.cast().unwrap();
     unsafe {
         control.LockForProcess(&[&a], &[&b]).unwrap();
@@ -115,16 +116,21 @@ fn a_panic_leaves_the_sound_as_it_was() {
 #[test]
 fn other_formats_are_answered_with_float() {
     let apo = create();
-    let ask = |f: Fmt| {
-        let (wanted, mut out) = (media::media_type(f), null_mut());
+    let ask = |f: Fmt, other: Fmt| {
+        let (wanted, other, mut out) = (media::media_type(f), media::media_type(other), null_mut());
         let hr = unsafe {
-            (Interface::vtable(&apo).IsInputFormatSupported)(apo.as_raw(), wanted.as_raw(), wanted.as_raw(), &mut out)
+            (Interface::vtable(&apo).IsInputFormatSupported)(apo.as_raw(), other.as_raw(), wanted.as_raw(), &mut out)
         };
         (hr, (!out.is_null()).then(|| media::read(&unsafe { IAudioMediaType::from_raw(out) }).unwrap()))
     };
     let good = format(48000, 2);
-    assert_eq!(ask(good), (S_OK, Some(good)));
-    assert_eq!(ask(Fmt { bits: 16, float: false, ..good }), (S_FALSE, Some(good)));
+    let short = Fmt { bits: 16, float: false, ..good };
+    assert_eq!(ask(good, good), (S_OK, Some(good)));
+    assert_eq!(ask(good, short), (S_OK, Some(good)));
+    assert_eq!(ask(short, good), (S_FALSE, Some(good)));
+    // It cannot turn one channel into two, or one rate into another.
+    assert_eq!(ask(format(48000, 1), good), (S_FALSE, Some(good)));
+    assert_eq!(ask(format(16000, 2), good), (S_FALSE, Some(good)));
 }
 
 #[test]

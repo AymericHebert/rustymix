@@ -405,7 +405,7 @@ mod tests {
             part.chunks_mut(480).for_each(|p| assert!(stream.process(p, false) || i == 0));
         }
         // No 5 ms, a whole turn of the tone, may be quieter than it was. (Fading to a copy 20 ms late is in step at 200 Hz.)
-        let least = sound.chunks_exact(240).map(rms).fold(f32::MAX, f32::min);
+        let least = sound.as_chunks::<240>().0.iter().map(|c| rms(c)).fold(f32::MAX, f32::min);
         assert!(least > 0.13, "falls to {least}");
     }
 

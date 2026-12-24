@@ -482,6 +482,13 @@ unsafe fn format_supported(a: &Apo, input: bool, opp: *mut c_void, req: *mut c_v
             }
         }
         let Some(f) = media::read(&accepted) else { return APOERR_FORMAT_NOT_SUPPORTED };
+        // What goes in comes out: a rate or number of channels unlike the other end's (if it is known yet) cannot be had. Said
+        // here, Windows offers the program the other end's; found out when locking, the program would get no sound at all.
+        let opposite = IAudioMediaType::from_raw_borrowed(&opp).and_then(media::read);
+        if let Some(o) = opposite.filter(|o| o.rate > 0 && o.channels > 0 && (o.rate, o.channels) != (f.rate, f.channels)) {
+            *out = media::media_type(o.as_float32()).into_raw();
+            return S_FALSE;
+        }
         if f.is_supported() {
             *out = accepted.into_raw();
             return hr;
@@ -559,7 +566,7 @@ unsafe fn lock(
         let (din, dout) = (&*din, &*dout);
         let fmt = |d: &APO_CONNECTION_DESCRIPTOR| (*d.pFormat).as_ref().and_then(media::read);
         let (Some(fin), Some(fout)) = (fmt(din), fmt(dout)) else { return APOERR_INVALID_CONNECTION_FORMAT };
-        if fin != fout || !fout.is_supported() {
+        if !fin.same_sound(&fout) || !fout.is_supported() {
             return APOERR_FORMAT_NOT_SUPPORTED;
         }
         let rt = &mut *a.rt();

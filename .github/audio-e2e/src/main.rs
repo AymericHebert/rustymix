@@ -168,6 +168,9 @@ struct Lab {
     /// The endpoint IDs of the headset, its recording end, the microphone and the end to play into it.
     ends: [String; 4],
 }
+/// The two cables as microphones: one has a driver from before Windows 8.1, whose effects have places of their own.
+const OLD: [usize; 2] = [3, 2];
+const NEW: [usize; 2] = [0, 1];
 const TONES: [f64; 2] = [1000., 10000.];
 impl Lab {
     fn app(&self, name: &str, id: &str, kind: &str, hz: f64) -> Kid {
@@ -177,8 +180,8 @@ impl Lab {
         }
         Kid(Command::new(exe).args(["play", id, kind, &hz.to_string()]).spawn().unwrap())
     }
-    /// Runs RustyMix with a headset EQ of `cut` dB at 1 kHz.
-    fn mixer(&self, cut: f64, clean: bool) -> Kid {
+    /// Runs RustyMix with a headset EQ of `cut` dB at 1 kHz, and the recording end `mic` as the microphone.
+    fn mixer(&self, cut: f64, mic: usize, clean: bool) -> Kid {
         let bands: Vec<_> = [32., 64., 125., 250., 500., 1000., 2000., 4000., 8000., 16000.]
             .iter()
             .map(|hz| format!(r#"{{"kind":"Peak","hz":{hz:.1},"db":{:.1},"q":1.0}}"#, if *hz == 1000. { cut } else { 0. }))
@@ -187,7 +190,7 @@ impl Lab {
             r#"{{"start_with_windows":false,"start_hidden":true,
             "studio":{{"headset":{{"output":{:?},"eq":{{"name":"T","bands":[{}],"preamp":0.0}}}},
             "strips":[{{}},{{}},{{}},{{}},{{"source":{:?}}}],"voice":{{"suppression":{clean},"strength":1.0}}}}}}"#,
-            self.ends[0], bands.join(","), self.ends[2],
+            self.ends[0], bands.join(","), self.ends[mic],
         );
         std::fs::write(self.dir.join("config.json"), config).unwrap();
         let log = std::fs::File::options().create(true).append(true).open(self.dir.join("log.txt")).unwrap();
@@ -223,10 +226,10 @@ impl Lab {
         apps.into_iter().for_each(Kid::kill);
         Ok(analyse(&sound, TONES))
     }
-    /// The level of a fan as a program hears it from the microphone.
-    fn fan(&self, call: bool) -> Result<f64> {
-        let fan = self.app("fan.exe", &self.ends[3], "noise", 0.);
-        let ear = Ear::new(open(&self.end(2, eCapture)?, call)?)?;
+    /// The level of a fan as a program hears it from the microphone `mic`, the end of a cable played into at `room`.
+    fn fan(&self, [room, mic]: [usize; 2], call: bool) -> Result<f64> {
+        let fan = self.app("fan.exe", &self.ends[room], "noise", 0.);
+        let ear = Ear::new(open(&self.end(mic, eCapture)?, call)?)?;
         sleep(4000);
         let sound = ear.listen(2000)?;
         fan.kill();
@@ -265,7 +268,7 @@ impl Lab {
         let base = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion";
         let guid = |i: usize| self.ends[i].rsplit('.').next().unwrap();
         let effects = |flow, i| format!(r"{base}\MMDevices\Audio\{flow}\{}\FxProperties", guid(i));
-        [effects("Render", 0), effects("Capture", 2), format!(r"{base}\Audio")]
+        [effects("Render", 0), effects("Capture", 1), effects("Capture", 2), format!(r"{base}\Audio")]
             .map(|key| {
                 let out = Command::new("reg").args(["query", &key]).output().unwrap();
                 String::from_utf8_lossy(&out.stdout).into_owned()
@@ -281,79 +284,11 @@ impl Lab {
     }
 }
 
-/// Which registry entries make Windows run the engine on a recording device.
-fn probe(mixer: &str) -> Result<()> {
-    let run = |exe: &str, args: &[&str]| {
-        let out = Command::new(exe).args(args).output().unwrap();
-        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
-    };
-    let short = |id: &str| id.rsplit('.').next().unwrap().to_string();
-    let data = Path::new(r"C:\ProgramData\RustyMix\engine");
-    std::fs::create_dir_all(data).unwrap();
-    std::fs::write(data.join("engine.log"), "").unwrap();
-    let speaker = short(&devices(eRender)?[0].0);
-    println!("{}", run(mixer, &["--engine", &speaker]));
-    let clsid = "{2a6e2bc9-93fd-4334-ae31-7bd13d26a7f7}";
-    for (id, name, _) in devices(eCapture)? {
-        let endpoint = format!(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\{}", short(&id));
-        println!("\n######## {name}\n{}", run("reg", &["query", &format!(r"{endpoint}\FxProperties"), "/s"]));
-        let fx = format!(r"{}\FxProperties", &endpoint[5..]);
-        // (asks for no more rights than it needs: more are refused)
-        let open_key = format!("$k=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('{fx}','ReadWriteSubTree','SetValue,QueryValues');");
-        let restart = |builder| if builder { "Restart-Service AudioEndpointBuilder -Force; Start-Service Audiosrv" } else { "Restart-Service Audiosrv -Force" };
-        const DEFAULT: &str = "'{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}'";
-        const ALL: &str = "'{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}','{9E90EA20-B493-4FD1-A1A8-7E1361A956CF}',\
-            '{98951333-B9CD-48B1-A0A3-FF40682D73F7}','{FC1CFC9B-B9D6-4CFA-B5E0-4BB2166878B2}'";
-        // slots, modes, whether to also restart the endpoint builder, name them and say what kind of device they are for
-        let tries: [(&[u32], &str, bool, bool); 8] = [
-            (&[5], DEFAULT, false, false),
-            (&[5], DEFAULT, true, false),
-            (&[5], DEFAULT, true, true),
-            (&[5], ALL, true, true),
-            (&[6], ALL, true, true),
-            (&[7], ALL, true, true),
-            (&[1], DEFAULT, true, true),
-            (&[13], DEFAULT, true, true),
-        ];
-        for (slots, modes, builder, named) in tries {
-            let mut script = open_key.clone();
-            for slot in slots {
-                let class = format!("{{d04e05a6-594b-4fb6-a80d-01af5eed7d1d}},{slot}");
-                script += &if *slot > 7 { format!("$k.SetValue('{class}',[string[]]@('{clsid}'),'MultiString');") } else { format!("$k.SetValue('{class}','{clsid}');") };
-                let slot = if *slot > 7 { slot - 8 } else { *slot };
-                script += &format!("$k.SetValue('{{d3993a3f-99c2-4402-b5ec-a92a0367664b}},{slot}',[string[]]@({modes}),'MultiString');");
-            }
-            if named {
-                script += "$k.SetValue('{b725f130-47ef-101a-a5f1-02608c9eebac},10','RustyMix');";
-                script += "$k.SetValue('{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},0','{00000000-0000-0000-0000-000000000000}');";
-            }
-            println!("\n== slots {slots:?}, {} modes, builder restarted {builder}, named {named}", modes.matches(',').count() + 1);
-            print!("{}", run("powershell", &["-c", &(script + "$k.GetValueNames();" + restart(builder))]));
-            sleep(500);
-            std::fs::write(data.join("engine.log"), "").unwrap();
-            for call in [false, true] {
-                let d = devices(eCapture)?.into_iter().find(|d| d.0 == id).unwrap().2;
-                let heard = open(&d, call).and_then(Ear::new).and_then(|e| e.listen(500)).map(|v| v.len());
-                println!("call {call}: {heard:?} samples\n{}", std::fs::read_to_string(data.join("engine.log")).unwrap());
-            }
-            run("powershell", &["-c", &(open_key.clone() + "$k.GetValueNames() | % { $k.DeleteValue($_) }")]);
-        }
-    }
-    let log = "Get-WinEvent -LogName Microsoft-Windows-Audio/Operational,Microsoft-Windows-CodeIntegrity/Operational,System \
-               -MaxEvents 300 | Where-Object Id -notin 65,178,180,7036 | Format-Table TimeCreated,ProviderName,Id,Message -Wrap | Out-String -Width 220";
-    println!("{}", run("powershell", &["-c", log]));
-    println!("{}", run(mixer, &["--engine"]));
-    Ok(())
-}
-
 fn main() -> Result<()> {
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
     let args: Vec<String> = std::env::args().collect();
     if args[1] == "play" {
         return play(&args[2], &args[3], args[4].parse().unwrap());
-    }
-    if args[1] == "probe" {
-        return probe(&args[2]);
     }
     let dir = std::env::temp_dir().join("rustymix-e2e");
     let _ = std::fs::remove_dir_all(&dir);
@@ -382,7 +317,7 @@ fn main() -> Result<()> {
     let before = lab.registry();
     println!("{before}");
     let ([g0, c0], n0) = lab.hear()?;
-    let (delay0, fan0) = (lab.delay()?, lab.fan(false)?);
+    let (delay0, fan0) = (lab.delay()?, lab.fan(OLD, false)?);
     println!("     1 kHz {g0:.2} dB, 10 kHz {c0:.2} dB, rest {n0:.1} dB, delay {delay0:.1} ms, fan {fan0:.1} dB");
 
     println!("\n# the engine on both, with RustyMix never run");
@@ -390,17 +325,17 @@ fn main() -> Result<()> {
     let ([g, c], _) = lab.hear()?;
     lab.check("1 kHz change, dB", g - g0, -0.1..=0.1);
     lab.check("10 kHz change, dB", c - c0, -0.1..=0.1);
-    let fan = lab.fan(false)?;
+    let fan = lab.fan(OLD, false)?;
     lab.check("fan change, dB", fan - fan0, -2. ..=2.);
 
     println!("\n# headset EQ and noise cancellation");
-    let mixer = lab.mixer(-12., true);
+    let mixer = lab.mixer(-12., 2, true);
     let ([g, c], n) = lab.hear()?;
     lab.check("1 kHz change, dB", g - g0, -12.1..=-11.9);
     lab.check("10 kHz change, dB", c - c0, -0.3..=0.1);
     lab.check("dropouts and noise, dB", n, -200. ..=-55.);
     for call in [false, true] {
-        let fan = lab.fan(call)?;
+        let fan = lab.fan(OLD, call)?;
         lab.check(if call { "fan change in a call, dB" } else { "fan change, dB" }, fan - fan0, -200. ..=-12.);
     }
     let delay = lab.delay()?;
@@ -412,10 +347,10 @@ fn main() -> Result<()> {
     lab.check("1 kHz change, dB", g - g0, -12.1..=-11.9);
 
     println!("\n# other settings");
-    let mixer = lab.mixer(6., false);
+    let mixer = lab.mixer(6., 2, false);
     let ([g, _], _) = lab.hear()?;
     lab.check("1 kHz change, dB", g - g0, 5.9..=6.1);
-    let fan = lab.fan(false)?;
+    let fan = lab.fan(OLD, false)?;
     lab.check("fan change, dB", fan - fan0, -2. ..=2.);
     println!("{}", std::fs::read_to_string(data.join("engine.log")).unwrap_or_default());
     for f in std::fs::read_dir(data.join("status")).into_iter().flatten().flatten() {
@@ -427,6 +362,20 @@ fn main() -> Result<()> {
     let ([g, _], _) = lab.hear()?;
     lab.check("1 kHz change, dB", g - g0, 5.9..=6.1);
     mixer.kill();
+
+    println!("\n# a microphone with a newer driver");
+    lab.engine(&[]);
+    std::fs::create_dir_all(data).unwrap();
+    std::fs::write(data.join("engine.log"), "").unwrap();
+    let fan1 = lab.fan(NEW, false)?;
+    lab.engine(&[1]);
+    let mixer = lab.mixer(0., 1, true);
+    for call in [false, true] {
+        let fan = lab.fan(NEW, call)?;
+        lab.check(if call { "fan change in a call, dB" } else { "fan change, dB" }, fan - fan1, -200. ..=-12.);
+    }
+    mixer.kill();
+    println!("{}", std::fs::read_to_string(data.join("engine.log")).unwrap_or_default());
 
     println!("\n# all removed");
     lab.engine(&[]);
