@@ -143,8 +143,7 @@ impl StudioUi {
 fn accent(i: usize, p: &Palette) -> Hsla {
     match i {
         MIC => look::hex(if p.dark { 0xff83ab } else { 0xbb2457 }),
-        HEADSET => p.accent,
-        _ => p.category(Category::ALL[i]),
+        _ => p.accent,
     }
 }
 /// The device to set up when none was chosen: the one in use.
@@ -221,10 +220,9 @@ impl MixerWindow {
             "Windows default"
         } else if id.is_empty() {
             match (i == MIC, source) {
-                _ if i == HEADSET => "Select headset",
+                _ if i == HEADSET => "Select output",
                 (true, true) => "Select mic",
                 (true, false) => "Send off",
-                (false, true) => "Off",
                 _ => "App device",
             }
         } else {
@@ -256,27 +254,21 @@ impl MixerWindow {
         let (i, source) = self.studio.picker.unwrap();
         let input = i == MIC && source;
         let (title, hint) = match (i == MIC, source) {
-            _ if i == HEADSET => ("Device", "The EQ applies to everything this device plays."),
-            (true, true) => {
-                ("Microphone input", "Choose your physical microphone.")
-            }
+            _ if i == HEADSET => ("Output device".to_string(), "The EQ applies to everything this device plays."),
+            (true, true) => ("Input device".into(), "Choose your physical microphone."),
             (true, false) => (
-                "Processed mic output",
+                "Processed mic output".into(),
                 "Select the playback end of a virtual cable, such as VB-CABLE. Never select speakers.",
             ),
-            (false, true) => (
-                "Effects bus",
-                "Only for a separate EQ on this group. Needs a silent virtual playback device that nothing else uses.",
-            ),
             _ => (
-                "Playback device",
+                format!("{} · Playback device", NAMES[i]),
                 "Apps using a fixed device may need to switch to Default or restart. System sounds stay on Windows’ output.",
             ),
         };
         let strip = f.config.studio.strip(i);
         let current = if source { &strip.source } else { &strip.output };
         let mut choices =
-            vec![(String::new(), if i >= MIC || source { "Off".to_string() } else { "Keep app device".to_string() })];
+            vec![(String::new(), if i >= MIC { "Off".to_string() } else { "Keep app device".to_string() })];
         if !source && i < MIC {
             choices.push((DEFAULT.into(), "Windows default".into()))
         }
@@ -284,7 +276,7 @@ impl MixerWindow {
             choices.push((VIRTUAL_MIC.into(), "RustyMix Microphone · for Discord and OBS".into()))
         }
         for d in &f.devices {
-            if d.native || d.input != input || (!input && (source || i == MIC) && d.default) {
+            if d.native || d.input != input || (!input && i == MIC && d.default) {
                 continue;
             }
             choices.push((d.id.clone(), d.name.clone()))
@@ -295,7 +287,7 @@ impl MixerWindow {
                 h_flex()
                     .gap_3()
                     .child(button("cancel-device", "Back", false, p, cx, |t| t.studio.picker = None))
-                    .child(div().text_xl().font_semibold().child(format!("{} · {title}", NAMES[i]))),
+                    .child(div().text_xl().font_semibold().child(title)),
             )
             .child(div().text_sm().text_color(p.text_secondary).child(hint))
             .children(choices.into_iter().enumerate().map(|(j, (id, name))| {
@@ -318,14 +310,12 @@ impl MixerWindow {
                 })
             }))
     }
-    pub(super) fn profile_button(&self, i: usize, f: &Frame, p: &Palette, cx: &Context<Self>) -> AnyElement {
-        let tint = accent(i, p);
-        let id = i;
-        // A group without a bus is heard with the headset's EQ.
-        let i = if i < MIC && f.config.studio.strips[i].source.is_empty() { HEADSET } else { i };
-        let eq = &f.config.studio.strip(i).eq;
+    /// The microphone's EQ, and the way to it.
+    pub(super) fn profile_button(&self, f: &Frame, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let tint = accent(MIC, p);
+        let eq = &f.config.studio.strips[MIC].eq;
         h_flex()
-            .id(("edit-profile", id))
+            .id("edit-profile")
             .gap_1()
             .cursor_pointer()
             .text_color(tint)
@@ -333,7 +323,7 @@ impl MixerWindow {
             .child(div().text_xs().flex_1().truncate().child(eq.name.clone()))
             .child(icon("icons/chevron-right.svg", tint).xsmall())
             .on_click(cx.listener(move |t, _, _, cx| {
-                t.studio.channel = i;
+                t.studio.channel = MIC;
                 t.page = Page::Equalizer;
                 cx.notify()
             }))
@@ -444,7 +434,6 @@ impl MixerWindow {
                     })),
             )
             .child(self.device_button(MIC, true, f, p, cx))
-            .child(self.profile_button(MIC, f, p, cx))
             .child(self.fader(
                 slider,
                 if hardware.is_some() { "Windows mic" } else { "Mic send" },
@@ -456,6 +445,7 @@ impl MixerWindow {
                 p,
             ))
             .child(div().h(px(1.)).bg(p.border).mt_1())
+            .child(self.profile_button(f, p, cx))
             .child(toggle("Noise cancellation", v.suppression, cx, |s, on| s.voice.suppression = on))
             .child(toggle("Noise gate", v.gate, cx, |s, on| s.voice.gate = on))
             .child(button("mic-settings", "Mic settings", false, p, cx, |t| t.page = Page::Microphone))
@@ -502,7 +492,7 @@ fn graph(eq: &Equalizer, color: Hsla, p: &Palette) -> impl IntoElement {
 }
 impl MixerWindow {
     fn channel_tabs(&self, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        h_flex().gap_1().children([HEADSET, MIC, 0, 1, 2, 3].map(|i| {
+        h_flex().gap_1().children([HEADSET, MIC].map(|i| {
             button(format!("choose-{i}"), NAMES[i], self.studio.channel == i, p, cx, move |t| t.studio.channel = i)
         }))
     }
@@ -565,13 +555,6 @@ impl MixerWindow {
         let strip = f.config.studio.strip(i);
         let eq = &strip.eq;
         let tint = accent(i, p);
-        let status = match f.status.get(i) {
-            Some(status) if !status.is_empty() => status.clone(),
-            _ if strip.source.is_empty() => {
-                "These apps are heard with the Headset EQ. One of their own needs a virtual playback device as a bus.".into()
-            }
-            _ => String::new(),
-        };
         v_flex()
             .gap_3()
             .child(
@@ -582,7 +565,7 @@ impl MixerWindow {
                     .child(div().flex_1())
                     .child(button("browse", "Profiles", false, p, cx, |t| t.page = Page::Profiles)),
             )
-            .when(i >= MIC, |el| el.child(self.engine_tile(i, f, p, cx)))
+            .child(self.engine_tile(i, f, p, cx))
             .child(
                 tile(p)
                     .p_3()
@@ -663,50 +646,13 @@ impl MixerWindow {
                         .child(toggle("Smart volume", strip.smart, cx, move |s, on| s.strip_mut(i).smart = on)),
                 )
             })
-            .when(i < MIC, |el| {
-                el.child(
-                    tile(p)
-                        .p_3()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(div().flex_1().text_xs().text_color(p.text_secondary).child(status))
-                        .child("Bus")
-                        .child(div().w(px(196.)).child(self.device_button(i, true, f, p, cx)))
-                        .child("Output")
-                        .child(div().w(px(196.)).child(self.device_button(i, false, f, p, cx))),
-                )
-            })
-            .when(i < MIC && !strip.source.is_empty(), |el| {
-                el.child(
-                    tile(p)
-                        .p_3()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(toggle("Share this bus with other strips", strip.per_app, cx, move |s, on| {
-                            s.strips[i].per_app = on
-                        }))
-                        .children(f.streams[i].iter().map(|r| {
-                            let level = if r.peak > 0.0001 { 20. * r.peak.log10() } else { -80. };
-                            let db = if level <= -80. { "−∞ dB".to_owned() } else { format!("{level:.1} dB") };
-                            h_flex()
-                                .gap_3()
-                                .text_xs()
-                                .child(div().w(px(148.)).truncate().child(crate::model::display_name(&r.key)))
-                                .child(div().flex_1().child(bar(p.track(), tint, (level + 60.) / 60., px(6.))))
-                                .child(div().w(px(68.)).text_color(p.text_secondary).child(db))
-                                .child(div().w(px(218.)).truncate().child(r.state.clone()))
-                        })),
-                )
-            })
     }
 
     /// The engine inside Windows on the headset or the microphone: putting it there, how it is doing, taking it out.
     fn engine_tile(&self, i: usize, f: &Frame, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let mic = i == MIC;
         let device = move |s: &Studio| if mic { s.strips[MIC].source.clone() } else { s.headset.output.clone() };
-        let what = if mic { "the microphone" } else { "headset EQ" };
+        let what = if mic { "the microphone" } else { "output EQ" };
         let chosen = device(&f.config.studio);
         let target = f.devices.iter().find(|d| d.id == chosen).or_else(|| {
             chosen.is_empty().then(|| likely(&f.devices, mic)).flatten()
@@ -723,7 +669,7 @@ impl MixerWindow {
                     ),
                     Some(format!("Set up {what}")),
                 ),
-                None if chosen.is_empty() => (format!("Choose your {} below", if mic { "microphone" } else { "headset" }), None),
+                None if chosen.is_empty() => (format!("Choose your {} below", if mic { "microphone" } else { "output" }), None),
                 None => ("Connect the device to set it up".into(), None),
             },
             Health::Waiting => ("Set up. It starts with the next sound.".into(), None),
@@ -769,7 +715,7 @@ impl MixerWindow {
                         }))
                     })
                     .when(there, |el| {
-                        el.child(button(format!("engine-out-{i}"), if mic { "Remove from microphone" } else { "Remove headset EQ" }, false, p, cx, move |t| {
+                        el.child(button(format!("engine-out-{i}"), if mic { "Remove from microphone" } else { "Remove output EQ" }, false, p, cx, move |t| {
                             crate::setup::request(t.shared.clone(), rest.iter().cloned().collect())
                         }))
                     }),
@@ -780,7 +726,7 @@ impl MixerWindow {
                     h_flex()
                         .gap_3()
                         .when(!mic, |el| {
-                            el.child("Headset").child(div().w(px(280.)).child(self.device_button(HEADSET, false, f, p, cx)))
+                            el.child("Output").child(div().w(px(280.)).child(self.device_button(HEADSET, false, f, p, cx)))
                         })
                         .child(div().flex_1())
                         .when(there, |el| {
@@ -819,8 +765,8 @@ impl MixerWindow {
                 let missed = crate::uninstall::missed(&self.shared.lock());
                 let program = std::env::current_exe().map(|e| e.display().to_string()).unwrap_or_default();
                 el.child(note(format!(
-                    "This deletes the headset EQ and microphone processing, your settings, saved EQs and profiles, and {program}. \
-                     Every open app gets its own volume and output back. If the headset EQ or the microphone is set up, Windows asks \
+                    "This deletes the output EQ and microphone processing, your settings, saved EQs and profiles, and {program}. \
+                     Every open app gets its own volume and output back. If the output EQ or the microphone is set up, Windows asks \
                      for permission and the sound stops for a few seconds."
                 )))
                 .when(!missed.is_empty(), |el| {
@@ -870,7 +816,7 @@ impl MixerWindow {
                     .gap_3()
                     .child(div().text_xl().font_semibold().child("Microphone"))
                     .child(div().flex_1())
-                    .child(div().w(px(200.)).child(self.profile_button(MIC, f, p, cx)))
+                    .child(div().w(px(200.)).child(self.profile_button(f, p, cx)))
                     .when(!send.is_empty(), |el| {
                         el.child(toggle("Mute send", voice.muted, cx, |s, on| s.voice.muted = on))
                     }),

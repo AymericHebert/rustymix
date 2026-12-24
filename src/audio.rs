@@ -1,12 +1,9 @@
 //! The engine: finds every app's audio session on every playback device and sets its volume to category × wheel × app.
 //!
 //! Direct routing uses Windows app defaults. The headset's EQ and the microphone's processing happen inside Windows (see
-//! `setup`); optional dedicated buses carry processed PCM for a single group.
-mod apps;
+//! `setup`). Without that, a bridge carries the processed microphone to a virtual cable.
 mod bridge;
-mod loopback;
 mod policy;
-use crate::streams::Route;
 use crate::studio::{DEFAULT, Device, MIC};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -44,15 +41,12 @@ struct Session {
     pid: u32,
     route_error: bool,
     endpoint: String,
-    unique: bool,
     control: IAudioSessionControl,
     volume: ISimpleAudioVolume,
     meter: Option<IAudioMeterInformation>,
     /// What this engine last set; `None` until it has set anything.
     last_set: Option<f32>,
     seen: bool,
-    /// When it was last playing.
-    played: Option<Instant>,
 }
 
 pub fn spawn(shared: Shared) {
@@ -77,8 +71,7 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
     let original = shared.lock().config.studio.previous_outputs.clone();
     let mut router = policy::Router::open(original).ok();
     let mut endpoints = Vec::new();
-    let mut bridges: [Option<bridge::Bridge>; 5] = Default::default();
-    let mut streams = apps::Apps::default();
+    let mut bridge: Option<bridge::Bridge> = None;
     let mut last_scan: Option<Instant> = None;
     let mut engine = crate::setup::Feeder::default();
 
@@ -86,8 +79,7 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
         let started = Instant::now();
         if std::mem::take(&mut shared.lock().audio_restarted) {
             sessions.clear();
-            streams = Default::default();
-            bridges = Default::default();
+            bridge = None;
             last_scan = None;
         }
         let rescan = last_scan.is_none_or(|t| t.elapsed() >= RESCAN);
@@ -111,7 +103,6 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
             if !config.studio.keep_engine {
                 engine.stop();
             }
-            drop(streams);
             for s in sessions.values_mut() {
                 if s.pid != 0
                     && let Some(r) = &mut router
@@ -126,7 +117,7 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
             if let Some(r) = &mut router {
                 r.save(shared)
             }
-            drop(bridges);
+            drop(bridge);
             shared.lock().stopped = true;
             log::info!("volumes given back, engine stopped");
             return Ok(());
@@ -159,88 +150,50 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
         }
         let mut status: [String; 5] = Default::default();
         let mut targets: [String; 4] = Default::default();
-        let mut mic_peak = 0.;
-        let mut per_app: [Option<crate::studio::Patch>; MIC] = Default::default();
-        for i in 0..5 {
-            if i == MIC && engine_mic && !monitor {
-                bridges[i] = None;
-                continue;
-            }
-            let strip = if i == MIC { &mic_strip } else { &studio.strips[i] };
-            if i < MIC && !strip.output.is_empty() {
-                if studio.strips[..MIC].iter().any(|s| s.source == strip.output) {
-                    status[i] = "Output reserved as effects bus".into();
-                } else if endpoints
-                    .iter()
-                    .any(|d| !d.native && !d.input && (d.id == strip.output || (strip.output == DEFAULT && d.default)))
-                {
-                    targets[i] = strip.output.clone();
-                } else {
-                    status[i] = "Output disconnected".into()
-                }
-            }
-            let patch = studio.patch(i, &endpoints, monitor).unwrap_or_else(|e| {
-                status[i] = e.into();
-                None
-            });
-            if i < MIC && strip.per_app {
-                bridges[i] = None;
-                per_app[i] = patch;
-                continue;
-            }
-            let Some(patch) = patch else {
-                bridges[i] = None;
-                continue;
-            };
-            if bridges[i].as_ref().is_none_or(|b| b.patch != patch) {
-                bridges[i] = None;
-                bridges[i] = Some(bridge::Bridge::new(i, patch, strip, &voice));
-            }
-            let bridge = bridges[i].as_ref().unwrap();
-            let (ready, peak, error) = bridge.update(strip, &voice);
-            if let Some(error) = error {
-                status[i] = error;
-                if rescan {
-                    bridges[i] = None
-                }
-            } else if ready {
-                if i == MIC {
-                    mic_peak = peak
-                } else {
-                    targets[i] = strip.source.clone()
-                }
-                status[i] = if i == MIC && monitor { "Testing on default output" } else { "Processing" }.into();
-            } else {
-                status[i] = "Starting…".into()
+        for i in 0..MIC {
+            let output = &studio.strips[i].output;
+            let there = |d: &Device| !d.native && !d.input && (d.id == *output || (output == DEFAULT && d.default));
+            if endpoints.iter().any(there) {
+                targets[i] = output.clone();
+            } else if !output.is_empty() {
+                status[i] = "Output disconnected".into();
             }
         }
-        let report = streams.update(&config, balance, &sessions, &per_app, rescan);
-        for (i, rows) in report.rows.iter().enumerate() {
-            if per_app[i].is_some() && status[i].is_empty() {
-                status[i] = match rows.as_slice() {
-                    [] => "Waiting for an app".into(),
-                    [one] => one.state.clone(),
-                    _ => format!("Live EQ · {}/{}", report.live[i], rows.len()),
-                };
+        let mut mic_peak = 0.;
+        let patch = if engine_mic && !monitor { Ok(None) } else { studio.mic_patch(&endpoints, monitor) };
+        let patch = patch.unwrap_or_else(|e| {
+            status[MIC] = e.into();
+            None
+        });
+        if bridge.as_ref().map(|b| &b.patch) != patch.as_ref() {
+            // (the old one ends before the new one begins)
+            drop(bridge.take());
+            bridge = patch.map(|p| bridge::Bridge::new(p, &mic_strip, &voice));
+        }
+        if let Some(b) = &bridge {
+            let (ready, peak, error) = b.update(&mic_strip, &voice);
+            let failed = error.is_some();
+            status[MIC] = if let Some(error) = error {
+                error
+            } else if ready {
+                mic_peak = peak;
+                if monitor { "Testing on default output" } else { "Processing" }.into()
+            } else {
+                "Starting…".into()
+            };
+            if failed && rescan {
+                bridge = None
             }
         }
         let mut learnt: Vec<AppKey> = Vec::new();
         let mut live: HashMap<AppKey, LiveApp> = HashMap::new();
         for s in sessions.values_mut() {
             if rescan && s.pid != 0 && program_name(s.pid).as_ref() == Some(&s.key) {
-                let i = config.category_of(&s.key).index();
-                let decision = if per_app[i].is_some() {
-                    report.decisions.route(&s.key)
-                } else {
-                    Route::Direct
+                let target = &targets[config.category_of(&s.key).index()];
+                s.route_error = match &mut router {
+                    Some(r) => r.apply(s.pid, &s.key, target).is_err(),
+                    None => !target.is_empty(),
                 };
-                if decision != Route::Hold {
-                    let target = if decision == Route::Bus { &config.studio.strips[i].source } else { &targets[i] };
-                    s.route_error = match &mut router {
-                        Some(r) => r.apply(s.pid, &s.key, target).is_err(),
-                        None => !target.is_empty(),
-                    };
-                }
             }
             if s.route_error {
                 status[config.category_of(&s.key).index()] = "Windows routing unavailable".into()
@@ -272,9 +225,6 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
             }
 
             let active = unsafe { s.control.GetState() }.is_ok_and(|st| st == AudioSessionStateActive);
-            if active {
-                s.played = Some(started);
-            }
             let peak = s.meter.as_ref().and_then(|m| unsafe { m.GetPeakValue() }.ok()).unwrap_or(0.0);
             let e = live.entry(s.key.clone()).or_insert_with(|| LiveApp { key: s.key.clone(), active: false, peak: 0.0 });
             e.active |= active;
@@ -290,7 +240,6 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
             let mut s = shared.lock();
             s.apps = apps;
             s.status = status;
-            s.streams = report.rows;
             s.mic_peak = mic_peak;
             // only the app volumes it learnt are the engine's to write: anything the window changed meanwhile stays
             for key in learnt {
@@ -343,21 +292,13 @@ fn add(
     let c2: IAudioSessionControl2 = control.cast()?;
     let id = unsafe { take_string(c2.GetSessionInstanceIdentifier()?) };
     let system = unsafe { c2.IsSystemSoundsSession() } == S_OK;
-    let mut pid = 0;
-    // GetProcessId can succeed with AUDCLNT_S_NO_SINGLE_PROCESS. The generated
-    // Result<u32> wrapper loses that distinction, so preserve the HRESULT here.
-    let unique = !system
-        && unsafe {
-            let hr = (c2.vtable().GetProcessId)(c2.as_raw(), &mut pid);
-            hr.ok()?;
-            hr == S_OK
-        };
+    // (one shared by several processes gives the first)
+    let pid = if system { 0 } else { unsafe { c2.GetProcessId()? } };
     if let Some(s) = sessions.get_mut(&id)
         && s.pid == pid
         && s.endpoint == endpoint
     {
         s.seen = true;
-        s.unique = unique;
         return Ok(());
     }
     if !system && pid == 0 {
@@ -382,7 +323,6 @@ fn add(
         Session {
             key,
             pid,
-            unique,
             endpoint: endpoint.into(),
             route_error: false,
             control,
@@ -390,7 +330,6 @@ fn add(
             meter,
             last_set: None,
             seen: true,
-            played: None,
         },
     );
     Ok(())

@@ -177,6 +177,8 @@ struct Lab {
     failed: Vec<String>,
     /// The endpoint IDs of the headset, its recording end, the microphone and the end to play into it.
     ends: [String; 4],
+    /// Where RustyMix itself sends the microphone, if anywhere.
+    send: String,
 }
 /// The two cables as microphones: one has a driver from before Windows 8.1, whose effects have places of their own.
 const OLD: [usize; 2] = [3, 2];
@@ -199,8 +201,8 @@ impl Lab {
         let config = format!(
             r#"{{"start_with_windows":false,"start_hidden":true,
             "studio":{{"headset":{{"output":{:?},"eq":{{"name":"T","bands":[{}],"preamp":0.0}}}},
-            "strips":[{{}},{{}},{{}},{{}},{{"source":{:?}}}],"voice":{{"suppression":{clean},"strength":1.0}}}}}}"#,
-            self.ends[0], bands.join(","), self.ends[mic],
+            "strips":[{{}},{{}},{{}},{{}},{{"source":{:?},"output":{:?}}}],"voice":{{"suppression":{clean},"strength":1.0}}}}}}"#,
+            self.ends[0], bands.join(","), self.ends[mic], self.send,
         );
         std::fs::write(self.dir.join("config.json"), config).unwrap();
         let log = std::fs::File::options().create(true).append(true).open(self.dir.join("log.txt")).unwrap();
@@ -424,7 +426,7 @@ fn main() -> Result<()> {
         (end(&plays), end(&records))
     };
     let ((headset, ear), (voice, mic)) = (cable(true), cable(false));
-    let mut lab = Lab { dir, mixer: Path::new(&args[1]).canonicalize().unwrap(), failed: vec![], ends: [headset, ear, mic, voice] };
+    let mut lab = Lab { dir, mixer: Path::new(&args[1]).canonicalize().unwrap(), failed: vec![], ends: [headset, ear, mic, voice], send: String::new() };
     // The engine writes down what Windows asks of it if this exists.
     let data = Path::new(r"C:\ProgramData\RustyMix\engine");
     std::fs::create_dir_all(data).unwrap();
@@ -516,6 +518,23 @@ fn main() -> Result<()> {
     lab.check("registry changed", (after != before) as u8 as f64, 0. ..=0.);
     let left = [r"C:\Program Files\RustyMix", r"C:\ProgramData\RustyMix"].iter().filter(|p| Path::new(p).exists()).count();
     lab.check("folders left", left as f64, 0. ..=0.);
+
+    println!("\n# the microphone sent to the other cable, without the engine");
+    let default = unsafe {
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        all.GetDefaultAudioEndpoint(eRender, eConsole)?.GetId()?.to_string().unwrap()
+    };
+    // (RustyMix refuses to send to the default output)
+    let ([room, mic], [to, from]) = if lab.ends[OLD[0]] == default { (OLD, NEW) } else { (NEW, OLD) };
+    let direct = lab.fan([room, mic], false)?;
+    lab.send = lab.ends[to].clone();
+    for clean in [false, true] {
+        let mixer = lab.mixer(0., mic, clean);
+        let fan = lab.fan([room, from], false)?;
+        let (what, want) = if clean { ("cleaned", -200. ..=-12.) } else { ("as it is", -2. ..=2.) };
+        lab.check(&format!("fan change, {what}, dB"), fan - direct, want);
+        mixer.kill();
+    }
 
     println!("\n# uninstalled");
     lab.uninstall(g0, &before)?;

@@ -79,14 +79,6 @@ pub struct Headset {
     pub charging: bool,
 }
 
-#[derive(Clone, Debug)]
-pub struct StreamRow {
-    pub key: String,
-    pub pid: u32,
-    pub peak: f32,
-    pub state: String,
-}
-
 /// How the engine inside Windows (see `setup`) is doing on a device.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -120,7 +112,6 @@ pub struct State {
     /// Everything opened before then is dead.
     pub audio_restarted: bool,
     pub status: [String; 5],
-    pub streams: [Vec<StreamRow>; 4],
     pub mic_peak: f32,
     pub monitor_until: Option<std::time::Instant>,
     pub catalog: crate::profiles::Catalog,

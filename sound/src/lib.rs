@@ -42,10 +42,8 @@ impl Default for Equalizer {
 pub struct Strip {
     // Final playback endpoint. For Mic this is the playback side of a virtual cable.
     pub output: String,
-    // Dedicated silent playback endpoint for group loopback, or physical input for Mic.
+    // The microphone, for Mic.
     pub source: String,
-    /// With a bus: share it with other strips, each app captured on its own.
-    pub per_app: bool,
     pub eq: Equalizer,
     pub bypass: bool,
     pub width: f32,

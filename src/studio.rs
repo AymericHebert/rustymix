@@ -3,7 +3,7 @@ pub use rustymix_sound::{Band, Equalizer, Filter, Strip, Voice};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const NAMES: [&str; 6] = ["Game", "Chat", "Media", "Aux", "Mic", "Headset"];
+pub const NAMES: [&str; 6] = ["Game", "Chat", "Media", "Aux", "Input", "Output"];
 pub const VIRTUAL_MIC: &str = "@rustymix-mic";
 pub const MIC: usize = 4;
 /// [`Studio::headset`], where a strip is asked for by number.
@@ -94,36 +94,39 @@ impl Studio {
         self.strips.get_mut(i).unwrap_or(&mut self.headset)
     }
 
-    /// Settings of a version whose groups had an EQ of their own without a bus. Now the headset has one for all.
+    /// Settings of a version whose groups had an EQ of their own. Now the output has one for all, and takes over the first that
+    /// was meant for the output itself. The others are kept in the library, so that nothing goes on unseen and nothing is lost.
     pub fn updated(mut self) -> Self {
-        if !self.headset.shapes()
-            && let Some(group) = self.strips[..MIC].iter_mut().find(|s| s.source.is_empty() && s.shapes())
-        {
-            let output = std::mem::take(&mut self.headset.output);
-            let group_output = std::mem::take(&mut group.output);
-            self.headset = Strip { output, ..std::mem::take(group) };
-            group.output = group_output;
+        for (group, name) in self.strips[..MIC].iter_mut().zip(NAMES) {
+            let output = std::mem::take(&mut group.output);
+            let old = std::mem::replace(group, Strip { output, ..Default::default() });
+            if !old.shapes() {
+                continue;
+            }
+            if old.source.is_empty() && !self.headset.shapes() {
+                self.headset = Strip { output: std::mem::take(&mut self.headset.output), ..old };
+            } else {
+                let name = format!("{name} EQ");
+                self.library.entry(name.clone()).or_insert(Equalizer { name, ..old.eq });
+            }
         }
         self
     }
 
-    pub fn patch(&self, i: usize, devices: &[Device], monitor: bool) -> Result<Option<Patch>, &'static str> {
-        let strip = &self.strips[i];
-        let mic = i == MIC;
-        if strip.source.is_empty() {
+    /// Where the app itself carries the microphone: to a virtual cable or, for a test (`monitor`), to the headphones.
+    pub fn mic_patch(&self, devices: &[Device], monitor: bool) -> Result<Option<Patch>, &'static str> {
+        let strip = &self.strips[MIC];
+        if strip.source.is_empty() || self.voice.muted {
             return Ok(None);
         }
-        if mic && self.voice.muted {
-            return Ok(None);
-        }
-        let target = if mic && monitor { DEFAULT } else { &strip.output };
+        let target = if monitor { DEFAULT } else { &strip.output };
         if target.is_empty() {
-            return Err(if mic { "Choose a mic send or test with headphones" } else { "Choose a final output for EQ" });
+            return Err("Choose a mic send or test with headphones");
         }
-        let Some(from) = devices.iter().find(|d| !d.native && d.input == mic && d.id == strip.source) else {
+        let Some(from) = devices.iter().find(|d| !d.native && d.input && d.id == strip.source) else {
             return Err("Source disconnected");
         };
-        let to = if mic && target == VIRTUAL_MIC {
+        let to = if target == VIRTUAL_MIC {
             let (capture, feed) = mic_pair(devices)?;
             if !self.voice.always_stream {
                 match capture.listening {
@@ -141,27 +144,16 @@ impl Studio {
             return Err("Output disconnected");
         };
         // The physical microphone stays closed until something records from the cable.
-        if mic
-            && target != VIRTUAL_MIC
+        if target != VIRTUAL_MIC
             && !self.voice.always_stream
             && cable_end(devices, &to.id).is_some_and(|d| d.listening == Some(false))
         {
             return Err("Waiting for a recording app");
         }
-        let buses = &self.strips[..MIC];
-        if buses.iter().any(|b| b.source == to.id) {
-            return Err("Output is already an effects bus");
-        }
-        if !mic && buses.iter().enumerate().any(|(j, b)| j != i && b.source == from.id && (!strip.per_app || !b.per_app)) {
-            return Err("Enable Per-app EQ on every strip sharing this bus");
-        }
-        if !mic && (from.default || self.strips.iter().any(|s| s.output == from.id)) {
-            return Err("Use a dedicated non-default effects bus");
-        }
-        if mic && !monitor && buses.iter().any(|b| b.output == to.id) {
+        if !monitor && self.strips[..MIC].iter().any(|s| s.output == to.id) {
             return Err("Choose a separate cable for the mic");
         }
-        if mic && !monitor && to.default {
+        if !monitor && to.default {
             return Err("The cable is your Windows default output. Set that back to your headset");
         }
         Ok(Some(Patch { from: from.id.clone(), to: to.id.clone() }))
@@ -172,7 +164,7 @@ impl Studio {
 mod tests {
     use super::*;
     #[test]
-    fn loop_prevention_and_capture_opt_in() {
+    fn the_microphone_opens_only_when_asked_and_never_into_speakers() {
         let mut s = Studio::default();
         let d = ["speakers", "cable", "mic"].map(|n| Device {
             id: n.into(),
@@ -181,20 +173,19 @@ mod tests {
             default: n == "speakers",
             ..Default::default()
         });
-        assert_eq!(s.patch(MIC, &d, true), Ok(None));
-        s.strips[0].source = "cable".into();
-        s.strips[0].output = DEFAULT.into();
-        assert_eq!(s.patch(0, &d, false).unwrap().unwrap().to, "speakers");
-        s.strips[1].source = "cable".into();
-        assert!(s.patch(0, &d, false).is_err());
-        s.strips[1].source.clear();
-        s.strips[0].output = "cable".into();
-        assert!(s.patch(0, &d, false).is_err());
+        assert_eq!(s.mic_patch(&d, true), Ok(None));
         s.strips[MIC].source = "mic".into();
-        assert!(s.patch(MIC, &d, false).is_err());
-        assert!(s.patch(MIC, &d, true).unwrap().is_some());
+        assert!(s.mic_patch(&d, false).is_err());
+        assert_eq!(s.mic_patch(&d, true).unwrap().unwrap().to, "speakers");
+        s.strips[MIC].output = "speakers".into();
+        assert!(s.mic_patch(&d, false).is_err());
+        s.strips[MIC].output = "cable".into();
+        assert_eq!(s.mic_patch(&d, false).unwrap().unwrap().to, "cable");
+        // Not where a group plays.
+        s.strips[0].output = "cable".into();
+        assert!(s.mic_patch(&d, false).is_err());
         s.voice.muted = true;
-        assert_eq!(s.patch(MIC, &d, true), Ok(None));
+        assert_eq!(s.mic_patch(&d, true), Ok(None));
     }
 
     #[test]
@@ -211,12 +202,12 @@ mod tests {
         let mut s = Studio::default();
         (s.strips[MIC].source, s.strips[MIC].output) = ("mic".into(), "feed".into());
         // Unknown listeners never block the microphone.
-        assert!(s.patch(MIC, &d, false).unwrap().is_some());
+        assert!(s.mic_patch(&d, false).unwrap().is_some());
         d[3].listening = Some(false);
-        assert_eq!(s.patch(MIC, &d, false), Err("Waiting for a recording app"));
-        assert_eq!(s.patch(MIC, &d, true).unwrap().unwrap().to, "headset");
+        assert_eq!(s.mic_patch(&d, false), Err("Waiting for a recording app"));
+        assert_eq!(s.mic_patch(&d, true).unwrap().unwrap().to, "headset");
         d[3].listening = Some(true);
-        assert_eq!(s.patch(MIC, &d, false).unwrap().unwrap().to, "feed");
+        assert_eq!(s.mic_patch(&d, false).unwrap().unwrap().to, "feed");
         assert_eq!(cable_end(&d, "headset"), None);
     }
 
@@ -227,39 +218,13 @@ mod tests {
         let s = serde_json::from_str::<Studio>(&old).unwrap().updated();
         assert_eq!((s.headset.eq.name.as_str(), s.headset.eq.preamp), ("Warm", -3.));
         assert!(!s.strips[2].shapes() && s.keep_engine);
-        // One with a bus is heard already.
-        let bus = old.replace(r#"{"eq""#, r#"{"source":"bus","eq""#);
+        // One that was for a group alone is not put on everything.
+        let bus = old.replace(r#"{"eq""#, r#"{"source":"bus","per_app":true,"output":"speakers","eq""#);
         let s = serde_json::from_str::<Studio>(&bus).unwrap().updated();
-        assert!(!s.headset.shapes() && s.strips[2].shapes());
-    }
-
-    #[test]
-    fn only_process_loopback_can_share_a_bus() {
-        let mut s = Studio::default();
-        let d = ["headset", "bus", "mic"].map(|name| Device {
-            id: name.into(),
-            input: name == "mic",
-            default: name == "headset",
-            ..Default::default()
-        });
-        for strip in &mut s.strips[..MIC] {
-            strip.source = "bus".into();
-            strip.output = DEFAULT.into();
-            strip.per_app = true;
-        }
-        for i in 0..MIC {
-            let p = s.patch(i, &d, false).unwrap().unwrap();
-            assert_eq!((p.from.as_str(), p.to.as_str()), ("bus", "headset"));
-        }
-        s.strips[0].per_app = false;
-        assert!(s.patch(0, &d, false).is_err());
-        assert!(s.patch(1, &d, false).is_err());
-        s.strips[0].per_app = true;
-        s.strips[MIC].source = "mic".into();
-        s.strips[MIC].output = "bus".into();
-        assert!(s.patch(MIC, &d, false).is_err());
-        assert!(s.patch(1, &d, false).is_err());
-        assert!(!serde_json::from_str::<Strip>(r#"{"source":"old"}"#).unwrap().per_app);
+        assert!(!s.headset.shapes());
+        assert_eq!(s.strips[2], Strip { output: "speakers".into(), ..Default::default() });
+        assert_eq!(s.library["Media EQ"].preamp, -3.);
+        assert_eq!(s.clone().updated(), s);
     }
 
     #[test]
@@ -274,27 +239,24 @@ mod tests {
         });
         studio.strips[MIC].source = "mic".into();
         studio.strips[MIC].output = VIRTUAL_MIC.into();
-        assert!(studio.patch(MIC, &d[..3], false).is_err());
-        assert!(studio.patch(MIC, &d, false).is_err());
+        assert!(studio.mic_patch(&d[..3], false).is_err());
+        assert!(studio.mic_patch(&d, false).is_err());
         d[2].listening = Some(false);
-        assert_eq!(studio.patch(MIC, &d, false), Err("Waiting for a recording app"));
-        assert_eq!(studio.patch(MIC, &d, true).unwrap().unwrap().to, "headphones");
+        assert_eq!(studio.mic_patch(&d, false), Err("Waiting for a recording app"));
+        assert_eq!(studio.mic_patch(&d, true).unwrap().unwrap().to, "headphones");
         studio.voice.always_stream = true;
-        assert_eq!(studio.patch(MIC, &d, false).unwrap().unwrap().to, "feed");
+        assert_eq!(studio.mic_patch(&d, false).unwrap().unwrap().to, "feed");
         studio.voice.always_stream = false;
         d[2].listening = Some(true);
-        assert_eq!(studio.patch(MIC, &d, false).unwrap().unwrap().to, "feed");
+        assert_eq!(studio.mic_patch(&d, false).unwrap().unwrap().to, "feed");
         studio.voice.muted = true;
-        assert_eq!(studio.patch(MIC, &d, false), Ok(None));
+        assert_eq!(studio.mic_patch(&d, false), Ok(None));
         studio.voice.muted = false;
         d[3].default = true;
-        assert!(studio.patch(MIC, &d, false).is_err());
+        assert!(studio.mic_patch(&d, false).is_err());
         d[3].default = false;
         studio.strips[MIC].source = "capture".into();
-        assert!(studio.patch(MIC, &d, false).is_err());
-        studio.strips[0].source = "feed".into();
-        studio.strips[0].output = DEFAULT.into();
-        assert!(studio.patch(0, &d, false).is_err());
+        assert!(studio.mic_patch(&d, false).is_err());
         let mut duplicate = d.to_vec();
         duplicate.push(d[2].clone());
         assert!(mic_pair(&duplicate).is_err());

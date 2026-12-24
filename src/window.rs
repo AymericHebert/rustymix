@@ -223,7 +223,6 @@ struct Frame {
     setting_up: bool,
     setup_error: Option<String>,
     status: [String; 5],
-    streams: [Vec<crate::shared::StreamRow>; 4],
     mic_peak: f32,
     hardware: Option<(String, f32, bool, f32)>,
     monitor: bool,
@@ -527,7 +526,6 @@ impl MixerWindow {
             setting_up: s.setting_up,
             setup_error: s.setup_error.clone(),
             status: s.status.clone(),
-            streams: s.streams.clone(),
             mic_peak: s.mic_peak,
             monitor: s.monitor_until.is_some_and(|t| t > std::time::Instant::now()),
             config: s.config.clone(),
@@ -944,7 +942,6 @@ impl MixerWindow {
                     ),
             )
             .child(self.device_button(c.index(), false, f, p, cx))
-            .child(self.profile_button(c.index(), f, p, cx))
             .child(self.fader(
                 &self.categories[c.index()], c.name(), color, ch.volume, ch.muted,
                 f.apps.iter()

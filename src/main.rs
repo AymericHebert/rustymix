@@ -15,8 +15,6 @@ mod model;
 mod platform;
 mod shared;
 mod studio;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod streams;
 mod uninstall;
 mod profiles;
 mod window;

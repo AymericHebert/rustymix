@@ -13,15 +13,15 @@ RustyMix requests Windows per-app playback preferences through the private Windo
 
 **Quit** attempts to restore the original output preferences and app volumes for open sessions. Windows can retain a route if the app closed first or RustyMix exited abnormally. Reopen the app with RustyMix running and choose **Keep app device**, or select the app's previous device in Windows. Closing to the tray keeps the mixer active.
 
-## Headset EQ
+## Output EQ
 
-1. Open **Equalizer → Headset**. If the headset shown is not yours, choose it.
-2. Click **Set up headset EQ** and allow the change when Windows asks. The sound stops for a few seconds. An app that stays silent afterwards needs a restart.
+1. Open **Equalizer → Output**. If the device shown is not your headset, choose it.
+2. Click **Set up output EQ** and allow the change when Windows asks. The sound stops for a few seconds. An app that stays silent afterwards needs a restart.
 3. Move a band, or load a profile for your headphones.
 
-The EQ applies to everything the headset plays. Drag a point on the curve to change its frequency and gain, and use Q and Peak, Low shelf or High shelf for its shape. Boosts past full scale are turned down rather than clipped; lower the preamp if that is audible. **Bypass EQ** compares with and without the filters. **Save copy** keeps the EQ in your library.
+The EQ applies to everything the device plays. Game, Chat, Media and Aux have their own volume and output, but share this EQ. Drag a point on the curve to change its frequency and gain, and use Q and Peak, Low shelf or High shelf for its shape. Boosts past full scale are turned down rather than clipped; lower the preamp if that is audible. **Bypass EQ** compares with and without the filters. **Save copy** keeps the EQ in your library.
 
-**Keep on when RustyMix is closed** covers the headset and the microphone. **Remove headset EQ** takes the engine out and puts the device's previous settings back.
+**Keep on when RustyMix is closed** covers the output and the microphone. **Remove output EQ** takes the engine out and puts the device's previous settings back.
 
 ### How it works
 
@@ -32,17 +32,13 @@ Most updates of RustyMix leave the engine alone. When one brings a newer engine,
 ### Limits
 
 - Windows only loads effects signed by Microsoft unless a system setting, `DisableProtectedAudioDG`, is turned on. The setup turns it on, and removing the last device turns it back off. While it is on, some apps with copy-protected audio may refuse to play. Equalizer APO needs the same setting.
-- The engine runs inside Windows' audio process, so a fault in it could stop all sound. If that happens, click **Remove headset EQ** and restart the PC.
+- The engine runs inside Windows' audio process, so a fault in it could stop all sound. If that happens, click **Remove output EQ** and restart the PC.
 - Programs that use a device exclusively, through ASIO, or that ask Windows for raw sound bypass Windows' effects, and so the EQ and the noise cancellation.
 - Sound with more than eight channels passes unchanged.
 
-### Optional: a separate EQ for one group
-
-Game, Chat, Media and Aux can each have an EQ of their own, but only through a bus: a silent virtual playback device, such as VB-CABLE, that nothing else uses. Pick it as **Bus** and your headset as **Output**; the group's apps are moved to it. This adds roughly 50 to 70 ms. **Share this bus with other strips** uses one device for several groups and needs Windows 11. If Windows does not move an app, set its own output to Default and restart it. The headset EQ applies on top.
-
 ## Download profiles
 
-**Profiles → Online → Load AutoEq index** fetches the public [AutoEq results](https://github.com/jaakkopasanen/AutoEq/tree/master/results) from GitHub. Search for your headphone model, click **Download**, select a strip and apply the EQ. The network requests fetch the index and selected filter file. Search stays local. Downloaded and custom EQs remain available under **My library** without a connection.
+**Profiles → Online → Load AutoEq index** fetches the public [AutoEq results](https://github.com/jaakkopasanen/AutoEq/tree/master/results) from GitHub. Search for your headphone model, click **Download**, choose **Output** or **Input** and apply the EQ. The network requests fetch the index and selected filter file. Search stays local. Downloaded and custom EQs remain available under **My library** without a connection.
 
 The bundled FPS focus, Open world, Clear voice, Warm bass, Cinema and Studio voice presets are starting points. AutoEq provides headphone correction. Applying another preset replaces the current EQ. Save a copy before experimenting.
 
@@ -64,6 +60,6 @@ Two stages remove noise: the first takes out what stays the same, such as a fan 
 The Audio workflow runs the real program on Windows with virtual sound devices. It sets up the engine, measures the EQ, the delay and noise cancellation, removes the engine and compares the registry with before. These still need ears and hardware:
 
 - Route two playing apps to different outputs. Move one across groups, mute, use the wheel, disconnect an output, reconnect and quit. Check the previous Windows preferences.
-- Set up the headset EQ, make a large cut and compare with bypass. Check for clicks, delay and changes after a pause, a reconnect and a restart of the PC. Remove it and check that the headset sounds as before.
+- Set up the output EQ, make a large cut and compare with bypass. Check for clicks, delay and changes after a pause, a reconnect and a restart of the PC. Remove it and check that the headset sounds as before.
 - Set up the microphone. In a Discord call, listen for a quieter fan, a closed gate in silence and audible speech. Check device mute, the test timeout, app restart and tray quit.
 - Load a profile, save a modified copy and reopen offline. Check existing configurations and use a separate test config folder via RUSTYMIX_CONFIG_DIR if desired.

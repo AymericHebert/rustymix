@@ -19,7 +19,7 @@ By default each app keeps its current output. You can select a device for each p
 
 **Channel strips preview** adds:
 
-- **A headset EQ** for everything your headset plays: ten bands, [AutoEq](https://github.com/jaakkopasanen/AutoEq) headphone downloads, stereo width and smart volume.
+- **An output EQ** for everything your headset or speakers play: ten bands, [AutoEq](https://github.com/jaakkopasanen/AutoEq) headphone downloads, stereo width and smart volume.
 - **Microphone noise cancellation** with RNNoise, a gate, a compressor and an EQ. Discord and games keep using your normal microphone.
 
 Both run inside Windows' own audio engine, with no driver and no virtual cable. Setting them up takes administrator permission once and stops the sound for a few seconds.
@@ -44,7 +44,7 @@ The channel strips preview adds these controls to version 0.3.0.
 | Task | Where to find it |
 | --- | --- |
 | Select an output | Click the device in Game, Chat, Media or Aux. |
-| Tune the headset | Open **Equalizer → Headset** and click **Set up headset EQ** once. Then move a band. |
+| Tune your headset | Open **Equalizer → Output** and click **Set up output EQ** once. Then move a band. |
 | Find headphone EQ | Open **Profiles → Online → Load AutoEq index**. |
 | Clean up the mic | Open **Microphone** and click **Set up the microphone** once. |
 | Group apps | In **Mixer**, drag an app into **Game**, **Chat**, **Media** or **Aux**. |
@@ -67,7 +67,7 @@ Enable **Headset → Use the SteelSeries ChatMix wheel** for an Arctis 7+, 7P+, 
 
 ## Uninstall
 
-Open **Settings → Uninstall…** and click **Uninstall now**. If the headset EQ or the microphone is set up, Windows asks for permission once and the sound stops for a few seconds. RustyMix then closes and deletes itself. Delete the ZIP you downloaded yourself.
+Open **Settings → Uninstall…** and click **Uninstall now**. If the output EQ or the microphone is set up, Windows asks for permission once and the sound stops for a few seconds. RustyMix then closes and deletes itself. Delete the ZIP you downloaded yourself.
 
 If the window does not open, quit RustyMix from the notification area and run `rustymix.exe --uninstall`, which does the same without asking first. If you have already deleted the program, download it again and uninstall from there.
 
@@ -77,10 +77,10 @@ If the window does not open, quit RustyMix from the notification area and run `r
 | Settings, saved EQs and profiles | `%APPDATA%\rustymix` | Always |
 | Start with Windows | `rustymix` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | If you turn it on |
 | Volume and output of each app | Windows' own Volume mixer | While apps play |
-| The audio engine, one DLL | `C:\Program Files\RustyMix` | With the headset EQ or the microphone set up |
+| The audio engine, one DLL | `C:\Program Files\RustyMix` | With the output EQ or the microphone set up |
 | The settings the engine reads | `C:\ProgramData\RustyMix` | The same |
 | The engine's registration and notes for undoing it | `HKLM\SOFTWARE\RustyMix`, and the class `{2A6E2BC9-93FD-4334-AE31-7BD13D26A7F7}` in `HKLM\SOFTWARE\Classes\CLSID` and `…\AudioEngine\AudioProcessingObjects` | The same |
-| An entry in the effects of the headset and the microphone | `FxProperties` of the device in `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio` | The same |
+| An entry in the effects of the output and the microphone | `FxProperties` of the device in `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio` | The same |
 | `DisableProtectedAudioDG` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio` | The same, unless it was on already |
 
 There is no driver, no service and no scheduled task. Uninstalling removes all of the above and puts back what was there before, with these exceptions:
