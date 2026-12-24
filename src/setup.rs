@@ -35,6 +35,7 @@ const VERSION: &str = "Version";
 const SLOT: &str = "Slot";
 /// Notes of what else was changed on the device, to be undone.
 const ADDED_MODES: &str = "AddedModes";
+const ORIGINAL_MODES: &str = "OriginalModes";
 const ADDED_KEY: &str = "AddedKey";
 const ENHANCEMENTS_WERE_OFF: &str = "EnhancementsWereOff";
 const UNPROTECTED: &str = "Unprotected";
@@ -46,7 +47,10 @@ const PROTECTED: &str = "DisableProtectedAudioDG";
 const CLASSES: &str = r"SOFTWARE\Classes\CLSID";
 const EFFECTS: &str = r"SOFTWARE\Classes\AudioEngine\AudioProcessingObjects";
 const ENHANCEMENTS_OFF: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
+/// What programs may use a device for. A stream of a kind that is not listed goes past the effect.
 const DEFAULT_MODE: &str = "{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}";
+const CALL_MODE: &str = "{98951333-B9CD-48B1-A0A3-FF40682D73F7}";
+const SPEECH_MODE: &str = "{FC1CFC9B-B9D6-4CFA-B5E0-4BB2166878B2}";
 /// The slots, in the order they are tried. 7 is everything the device plays, 6 everything of one kind, 5 one app's stream; 2 and
 /// 1 are what older drivers have for 7 and 5. Which of them work depends on the driver and on Windows. `own` tells which slots
 /// the device came with something in.
@@ -304,7 +308,7 @@ fn apply(devices: &[String]) -> Done {
 }
 
 fn put_on(guid: &str, slot: u32) -> Done {
-    let (endpoint, _) = endpoint(guid).ok_or("The device is no longer there")?;
+    let (endpoint, mic) = endpoint(guid).ok_or("The device is no longer there")?;
     let path = format!(r"{endpoint}\FxProperties");
     let note = LOCAL_MACHINE.create(note(guid)).say("noting the device")?;
     if LOCAL_MACHINE.open(&path).is_err() {
@@ -327,9 +331,21 @@ fn put_on(guid: &str, slot: u32) -> Done {
     }
     .say("adding the engine to the device")?;
     let modes = modes_value(slot);
-    if slot > 2 && effects.get_type(&modes).is_err() {
-        note.set_u32(ADDED_MODES, 1).say("noting the modes")?;
-        effects.set_multi_string(modes, &[DEFAULT_MODE.to_string()]).say("adding the engine's modes")?;
+    if slot > 2 {
+        let before = effects.get_multi_string(&modes);
+        let mut now = before.as_ref().cloned().unwrap_or_default();
+        for mode in if mic { &[DEFAULT_MODE, CALL_MODE, SPEECH_MODE][..] } else { &[DEFAULT_MODE] } {
+            // (what a driver plays is its own affair, but a microphone that is not processed in calls is no use)
+            if (mic || before.is_err()) && !now.iter().any(|m| m.eq_ignore_ascii_case(mode)) {
+                now.push(mode.to_string());
+            }
+        }
+        match &before {
+            Err(_) => note.set_u32(ADDED_MODES, 1),
+            Ok(before) => note.set_multi_string(ORIGINAL_MODES, before),
+        }
+        .say("noting the modes")?;
+        effects.set_multi_string(modes, &now).say("adding the engine's modes")?;
     }
     if effects.get_u32(ENHANCEMENTS_OFF) == Ok(1) {
         note.set_u32(ENHANCEMENTS_WERE_OFF, 1).say("noting the enhancements")?;
@@ -362,6 +378,8 @@ fn take_off(guid: &str) -> Done {
         }
         if note.get_u32(ADDED_MODES).is_ok() {
             effects.remove_value(modes_value(slot)).say("removing the engine's modes")?;
+        } else if let Ok(before) = note.get_multi_string(ORIGINAL_MODES) {
+            effects.set_multi_string(modes_value(slot), &before).say("putting the device's modes back")?;
         }
         if note.get_u32(ENHANCEMENTS_WERE_OFF).is_ok() {
             effects.set_u32(ENHANCEMENTS_OFF, 1).say("turning audio enhancements back off")?;

@@ -31,7 +31,7 @@ fn devices(flow: EDataFlow) -> Result<Vec<(String, String, IMMDevice)>> {
             .collect()
     }
 }
-fn open(d: &IMMDevice, call: bool) -> Result<IAudioClient> {
+fn client(d: &IMMDevice, call: bool) -> Result<IAudioClient> {
     unsafe {
         let c: IAudioClient2 = d.Activate(CLSCTX_ALL, None)?;
         if call {
@@ -39,7 +39,12 @@ fn open(d: &IMMDevice, call: bool) -> Result<IAudioClient> {
             p.eCategory = AudioCategory_Communications;
             c.SetClientProperties(&p)?;
         }
-        let c: IAudioClient = c.cast()?;
+        c.cast()
+    }
+}
+fn open(d: &IMMDevice, call: bool) -> Result<IAudioClient> {
+    unsafe {
+        let c = client(d, call)?;
         c.Initialize(AUDCLNT_SHAREMODE_SHARED, CONV, 10_000_000, 0, &fmt(), None)?;
         Ok(c)
     }
@@ -107,11 +112,11 @@ fn analyse<const N: usize>(v: &[f64], hz: [f64; N]) -> ([f64; N], f64) {
     (levels, rms(&rest))
 }
 
-/// A test app: `play <device id> tone <hz>`, `play <device id> noise` or `play <device id> clicks`.
+/// A test app: `play <device id> tone <hz>`, the same as `call`, `play <device id> noise` or `play <device id> clicks`.
 fn play(id: &str, kind: &str, hz: f64) -> Result<()> {
     let d = devices(eRender)?.into_iter().find(|d| d.0 == id).expect("device").2;
     unsafe {
-        let c: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
+        let c = client(&d, kind == "call")?;
         c.Initialize(AUDCLNT_SHAREMODE_SHARED, CONV, 1_000_000, 0, &fmt(), None)?;
         let r: IAudioRenderClient = c.GetService()?;
         let clock: IAudioClock = c.GetService()?;
@@ -125,7 +130,7 @@ fn play(id: &str, kind: &str, hz: f64) -> Result<()> {
             let b = r.GetBuffer(k)?.cast::<f32>();
             for i in 0..k as usize {
                 let x = match kind {
-                    "tone" => (n as f64 * hz * TAU / 48000.).sin() * 0.125,
+                    "tone" | "call" => (n as f64 * hz * TAU / 48000.).sin() * 0.125,
                     "clicks" => if n % 24000 < 24 { 0.5 } else { 0. },
                     _ => {
                         seed ^= seed << 13;
@@ -226,6 +231,15 @@ impl Lab {
         apps.into_iter().for_each(Kid::kill);
         Ok(analyse(&sound, TONES))
     }
+    /// The first tone when it comes from a call, such as Discord's.
+    fn hear_call(&self) -> Result<f64> {
+        let app = self.app("voice.exe", &self.ends[0], "call", TONES[0]);
+        let ear = Ear::new(open(&self.end(1, eCapture)?, false)?)?;
+        sleep(2000);
+        let sound = ear.listen(1000)?;
+        app.kill();
+        Ok(analyse(&sound, TONES).0[0])
+    }
     /// The level of a fan as a program hears it from the microphone `mic`, the end of a cable played into at `room`.
     fn fan(&self, [room, mic]: [usize; 2], call: bool) -> Result<f64> {
         let fan = self.app("fan.exe", &self.ends[room], "noise", 0.);
@@ -317,6 +331,7 @@ fn main() -> Result<()> {
     let before = lab.registry();
     println!("{before}");
     let ([g0, c0], n0) = lab.hear()?;
+    let call0 = lab.hear_call()?;
     let (delay0, fan0) = (lab.delay()?, lab.fan(OLD, false)?);
     println!("     1 kHz {g0:.2} dB, 10 kHz {c0:.2} dB, rest {n0:.1} dB, delay {delay0:.1} ms, fan {fan0:.1} dB");
 
@@ -334,6 +349,8 @@ fn main() -> Result<()> {
     lab.check("1 kHz change, dB", g - g0, -12.1..=-11.9);
     lab.check("10 kHz change, dB", c - c0, -0.3..=0.1);
     lab.check("dropouts and noise, dB", n, -200. ..=-55.);
+    let call = lab.hear_call()?;
+    lab.check("1 kHz change in a call, dB", call - call0, -12.1..=-11.9);
     for call in [false, true] {
         let fan = lab.fan(OLD, call)?;
         lab.check(if call { "fan change in a call, dB" } else { "fan change, dB" }, fan - fan0, -200. ..=-12.);
