@@ -220,6 +220,7 @@ impl Render for DragPreview {
 struct Frame {
     devices: Vec<crate::studio::Device>,
     status: [String; 5],
+    streams: [Vec<crate::shared::StreamRow>; 4],
     mic_peak: f32,
     hardware: Option<(String, f32, bool, f32)>,
     monitor: bool,
@@ -517,6 +518,7 @@ impl MixerWindow {
             hardware: s.hardware.clone(),
             devices: s.devices.clone(),
             status: s.status.clone(),
+            streams: s.streams.clone(),
             mic_peak: s.mic_peak,
             monitor: s.monitor_until.is_some_and(|t| t > std::time::Instant::now()),
             config: s.config.clone(),

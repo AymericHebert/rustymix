@@ -44,6 +44,8 @@ pub struct Strip {
     pub output: String,
     // Dedicated silent playback endpoint for group loopback, or physical input for Mic.
     pub source: String,
+    /// Process-loopback beta. No bus means meter-only, never a second audible copy.
+    pub per_app: bool,
     pub eq: Equalizer,
     pub bypass: bool,
     pub width: f32,
@@ -176,11 +178,10 @@ impl Studio {
         if buses.iter().any(|b| b.source == to.id) {
             return Err("Output is already an effects bus");
         }
-        if !mic
-            && (from.default
-                || buses.iter().filter(|b| b.source == from.id).count() > 1
-                || self.strips.iter().any(|s| s.output == from.id))
-        {
+        if !mic && buses.iter().enumerate().any(|(j, b)| j != i && b.source == from.id && (!strip.per_app || !b.per_app)) {
+            return Err("Enable Per-app EQ on every strip sharing this bus");
+        }
+        if !mic && (from.default || self.strips.iter().any(|s| s.output == from.id)) {
             return Err("Use a dedicated non-default effects bus");
         }
         if mic && !monitor && buses.iter().any(|b| b.output == to.id) {
@@ -220,6 +221,35 @@ mod tests {
         assert!(s.patch(MIC, &d, true).unwrap().is_some());
         s.voice.muted = true;
         assert_eq!(s.patch(MIC, &d, true), Ok(None));
+    }
+
+    #[test]
+    fn only_process_loopback_can_share_a_bus() {
+        let mut s = Studio::default();
+        let d = ["headset", "bus", "mic"].map(|name| Device {
+            id: name.into(),
+            input: name == "mic",
+            default: name == "headset",
+            ..Default::default()
+        });
+        for strip in &mut s.strips[..MIC] {
+            strip.source = "bus".into();
+            strip.output = DEFAULT.into();
+            strip.per_app = true;
+        }
+        for i in 0..MIC {
+            let p = s.patch(i, &d, false).unwrap().unwrap();
+            assert_eq!((p.from.as_str(), p.to.as_str()), ("bus", "headset"));
+        }
+        s.strips[0].per_app = false;
+        assert!(s.patch(0, &d, false).is_err());
+        assert!(s.patch(1, &d, false).is_err());
+        s.strips[0].per_app = true;
+        s.strips[MIC].source = "mic".into();
+        s.strips[MIC].output = "bus".into();
+        assert!(s.patch(MIC, &d, false).is_err());
+        assert!(s.patch(1, &d, false).is_err());
+        assert!(!serde_json::from_str::<Strip>(r#"{"source":"old"}"#).unwrap().per_app);
     }
 
     #[test]

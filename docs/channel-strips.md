@@ -13,9 +13,36 @@ RustyMix requests Windows per-app playback preferences through the private Windo
 
 **Quit** attempts to restore the original output preferences and app volumes for open sessions. Windows can retain a route if the app closed first or RustyMix exited abnormally. Reopen the app with RustyMix running and choose **Keep app device**, or select the app's previous device in Windows. Closing to the tray keeps the mixer active.
 
-## Process a playback group
+## Per-app EQ beta on Windows 11
 
-Windows session volume controls do not expose individual audio samples. For independent EQ, use one unused virtual playback device per processed group, such as the playback end of an installed virtual audio cable. RustyMix does not install a driver. Direct device choice, volume and ChatMix work without a cable.
+Game and Chat can use different EQ curves even when both play through the same headphones. You need one silent playback bus for audible results. Checking the meters needs no additional device. The beta is off by default.
+
+### Try it without a cable
+
+1. Play audio from two apps. In **Mixer**, put one in **Game** and the other in **Chat**.
+2. Open **Equalizer → Game**. Leave **Bus** off, keep the existing output and enable **Per-app EQ · beta**. Repeat for Chat.
+3. The rows below the switch show the app, Windows process ID (PID) and peak after processing. With a steady source, lower Game’s preamp by 12 dB and compare with **Bypass EQ**. Only Game’s processed meter should change. **Meter only** leaves the original playback audible. It never plays a second copy.
+
+### Hear the separate profiles on one headset
+
+1. Reserve one silent playback device such as **CABLE Input** from VB-CABLE. Keep it separate from the Windows default and any microphone send. Turn off cable monitoring. Never use the cable's recording end as a chat input while it carries playback audio.
+2. Choose your headphones as **Output** on both strips. With **Per-app EQ · beta** enabled on both, select the same **Bus** on each. Media and Aux can share it too. Every strip on the shared bus must opt in.
+3. Leave the output selector in each app on **Default**. Wait for **Live EQ** on each row. Windows may need the app to restart. If the status stays on **Waiting for bus**, check the app’s device in Windows Volume mixer and confirm the app uses shared mode.
+4. Start at low volume. Change the Game curve and compare with **Bypass EQ** while Chat continues. Check volume, mute and ChatMix. To stop, switch **Bus** off on each strip, then disable **Per-app EQ · beta**. The normal mixer and dedicated bus mode remain available.
+
+**Why a bus is needed.** Windows process loopback gives RustyMix a copy of an app’s audio. Playing that copy back on top of the original would produce doubled sound. The silent device receives the original, while RustyMix plays the processed copy on the headphones. The microphone still needs a separate route.
+
+**Limits.** The beta follows an executable’s active process tree. Separate tabs, voices or game sounds in a single process cannot be split. RustyMix skips system sounds, ambiguous sessions, overlapping active trees and simultaneous outputs on one PID. It handles up to eight active playback processes. A bus handoff may cause a short gap. Exclusive streams, protected content and fixed app outputs may bypass processing or produce silence. If audio disappears, set Bus to Off, disable the beta and restore the app output in Windows. Quit RustyMix from the tray to restore saved routes.
+
+### How the proof of concept works
+
+[Windows SFX](https://learn.microsoft.com/windows-hardware/drivers/audio/audio-processing-object-architecture) gets a stream before mixing. Its [initialization data](https://learn.microsoft.com/windows/win32/api/audioengineextensionapo/ns-audioengineextensionapo-apoinitsystemeffects3) has no documented owner PID. The beta gets that identity from the Windows audio session and uses [process loopback](https://learn.microsoft.com/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) for that owner. RustyMix hosts the Windows IAudioProcessingObjectRT interface privately on each worker, with independent filter history, 48 kHz stereo and 10 ms blocks. It never registers a system effect, changes protected audio settings or saves captured audio. The beta does not require the RustyMix microphone driver.
+
+The Windows tests exercise the real-time COM interface with independent profiles. On Windows build 20348 or newer, run `cargo test --locked process_loopback_smoke -- --ignored` with Windows Audio running to open a capture client on the test process itself. This checks activation, startup and shutdown. Listening tests on a Windows PC are still needed for device switching, level changes, app restarts, latency and audible isolation.
+
+## Process a playback group with a dedicated bus
+
+Windows session volume controls do not expose individual audio samples. With Per-app EQ off, use one unused virtual playback device per processed group, such as the playback end of an installed virtual audio cable. RustyMix does not install a driver. Direct device choice, volume and ChatMix work without a cable.
 
 1. Set the group's **Output** to your actual headphones or speakers, or Windows default.
 2. Click the strip's profile to open **Equalizer**. Set **Bus** to the dedicated virtual playback endpoint. Leave that endpoint off the Windows default and disable any other monitoring of the cable. Use 48 kHz stereo where supported.

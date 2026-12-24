@@ -20,6 +20,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --locked
+      - name: Open a meter-only Windows process loopback
+        shell: pwsh
+        run: |
+          # This job only runs on a disposable GitHub-hosted Windows VM.
+          foreach ($service in 'AudioEndpointBuilder','Audiosrv') {
+            if ((Get-Service $service).StartType -eq 'Disabled') {
+              Set-Service $service -StartupType Manual
+            }
+            Start-Service $service
+          }
+          cargo test --locked process_loopback_smoke -- --ignored
       - name: Clippy
         run: cargo clippy --locked --release
       - name: Release build
