@@ -19,8 +19,10 @@ By default each app keeps its current output. You can select a device for each p
 
 **Channel strips preview** adds:
 
-- **An EQ per group, with no driver.** Game, Chat, Media and Aux each have ten bands, [AutoEq](https://github.com/jaakkopasanen/AutoEq) headphone downloads, stereo width and smart volume on the headset you already use. Needs Windows 11. A flat group is left alone and adds no delay.
-- **Microphone noise cancellation** with RNNoise, a gate, a compressor and an EQ. Discord needs a virtual microphone to receive it: install the free [VB-CABLE](https://vb-audio.com/Cable/) once and click **Turn on noise cancellation**.
+- **A headset EQ** for everything your headset plays: ten bands, [AutoEq](https://github.com/jaakkopasanen/AutoEq) headphone downloads, stereo width and smart volume.
+- **Microphone noise cancellation** with RNNoise, a gate, a compressor and an EQ. Discord and games keep using your normal microphone.
+
+Both run inside Windows' own audio engine, with no driver and no virtual cable. Setting them up takes administrator permission once and stops the sound for a few seconds.
 
 See [how it works and its limits](docs/channel-strips.md). Build this branch from source to try the preview.
 
@@ -42,9 +44,9 @@ The channel strips preview adds these controls to version 0.3.0.
 | Task | Where to find it |
 | --- | --- |
 | Select an output | Click the device in Game, Chat, Media or Aux. |
-| Tune audio | Click the profile on a strip and move a band. It applies at once. |
+| Tune the headset | Open **Equalizer → Headset** and click **Set up headset EQ** once. Then move a band. |
 | Find headphone EQ | Open **Profiles → Online → Load AutoEq index**. |
-| Control a mic | Open **Microphone** and click **Turn on noise cancellation**. |
+| Clean up the mic | Open **Microphone** and click **Set up the microphone** once. |
 | Group apps | In **Mixer**, drag an app into **Game**, **Chat**, **Media** or **Aux**. |
 | Adjust volume | Use a group slider to adjust several apps together. Each app keeps its own relative level. |
 | Balance game and voice | Drag **ChatMix** toward the side you want to hear more clearly. Center it to restore both groups to their set levels. |
@@ -68,7 +70,7 @@ Enable **Headset → Use the SteelSeries ChatMix wheel** for an Arctis 7+, 7P+, 
 Install [stable Rust](https://rustup.rs/) and the Visual Studio Build Tools with **Desktop development with C++** and a Windows SDK. From the repository root, run
 
 ```powershell
-cargo test --locked
+cargo test --locked --workspace
 cargo build --release --locked
 ```
 
@@ -76,4 +78,4 @@ The executable is written to `target\release\rustymix.exe`. See the [release gui
 
 ## License and credits
 
-Released under the [MIT license](LICENSE). The window styling and HyperGlass integration use code from [HyperTask](https://github.com/gelenmedya/hypertask) and [rustyfiles](https://github.com/gelenmedya/rustyfiles). The SteelSeries receiver protocol is documented by [HeadsetControl](https://github.com/Sapd/HeadsetControl).
+Released under the [MIT license](LICENSE). The audio engine and its setup are adapted from [rustyeq](https://github.com/gelenmedya/rustyeq) by Özer Güzel. The window styling and HyperGlass integration use code from [HyperTask](https://github.com/gelenmedya/hypertask) and [rustyfiles](https://github.com/gelenmedya/rustyfiles). The SteelSeries receiver protocol is documented by [HeadsetControl](https://github.com/Sapd/HeadsetControl).

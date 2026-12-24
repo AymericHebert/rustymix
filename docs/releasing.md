@@ -1,6 +1,6 @@
 # Release RustyMix
 
-1. Update the package version in `Cargo.toml` and `Cargo.lock`. Merge the tested changes into `main` and confirm Windows CI passes.
+1. Update the package version in `Cargo.toml` and `Cargo.lock`. If `engine/` or `sound/` changed since the last release, also raise `VERSION` in `sound/src/place.rs`, so that RustyMix offers the new engine to those who have the old one. Merge the tested changes into `main` and confirm Windows CI passes.
 2. From that commit, push a matching tag such as `v0.3.0`, or run **Actions → Release** on `main`. Use a new version for each release.
 3. Check the [published release](https://github.com/AymericHebert/rustymix/releases). Each Windows ZIP contains `rustymix.exe`, `LICENSE` and `README.md` at its root. Each accompanying `.sha256` file covers the entire ZIP.
 4. Download **addons-entry.json** from that release. Add its object to the `addons` array in [rustyfiles’ catalog](https://github.com/gelenmedya/rustyfiles/blob/main/addons.json), replacing the existing `rustymix` entry on updates. Submit the change to rustyfiles for review.

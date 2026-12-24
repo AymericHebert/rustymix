@@ -33,6 +33,10 @@ jobs:
       - name: Virtual sound devices
         shell: pwsh
         run: .github/virtual-cable.ps1
+      - name: Probe
+        working-directory: .github/audio-e2e
+        run: cargo run --release --locked -- probe ../../target/debug/rustymix.exe
+        timeout-minutes: 5
       - name: Listen
         working-directory: .github/audio-e2e
         run: cargo run --release --locked -- ../../target/debug/rustymix.exe

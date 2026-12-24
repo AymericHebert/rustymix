@@ -27,11 +27,15 @@ use windows_registry::{Key, LOCAL_MACHINE};
 
 static ENGINE: &[u8] = include_bytes!(env!("RUSTYMIX_ENGINE"));
 
+const ROOT_PARENT: &str = r"SOFTWARE\RustyMix";
 const ROOT: &str = r"SOFTWARE\RustyMix\Engine";
+/// Why the last setup failed. (Not a file: anyone could point one somewhere else, and this is written as administrator.)
+const MESSAGE: &str = "SetupError";
 const VERSION: &str = "Version";
 const SLOT: &str = "Slot";
 /// Notes of what else was changed on the device, to be undone.
 const ADDED_MODES: &str = "AddedModes";
+const ADDED_KEY: &str = "AddedKey";
 const ENHANCEMENTS_WERE_OFF: &str = "EnhancementsWereOff";
 const UNPROTECTED: &str = "Unprotected";
 
@@ -174,10 +178,6 @@ pub fn request(shared: Shared, devices: Vec<String>) {
     });
 }
 
-fn message() -> std::path::PathBuf {
-    place::data().with_file_name("setup.txt")
-}
-
 fn elevated(arguments: &str) -> Done {
     let exe = std::env::current_exe().say("finding RustyMix")?;
     let (file, arguments) = (HSTRING::from(exe.as_path()), HSTRING::from(arguments));
@@ -203,7 +203,8 @@ fn elevated(arguments: &str) -> Done {
     if code == 0 {
         return Ok(());
     }
-    Err(std::fs::read_to_string(message()).unwrap_or_else(|_| format!("The setup stopped ({code:X})")))
+    let message = LOCAL_MACHINE.open(ROOT_PARENT).and_then(|k| k.get_string(MESSAGE));
+    Err(message.unwrap_or_else(|_| format!("The setup stopped ({code:X})")))
 }
 
 // ------------------------------------------------------------------------------------------------ as administrator
@@ -211,11 +212,11 @@ fn elevated(arguments: &str) -> Done {
 /// The other side of [`request`]. Gives the exit code.
 pub fn main(devices: &[String]) -> i32 {
     let result = apply(devices);
-    let _ = std::fs::remove_file(message());
     if let Err(e) = &result {
         eprintln!("{e}");
-        let _ = std::fs::create_dir_all(place::data().with_file_name(""));
-        let _ = std::fs::write(message(), e);
+        let _ = LOCAL_MACHINE.create(ROOT_PARENT).and_then(|k| k.set_string(MESSAGE, e));
+    } else if let Ok(key) = LOCAL_MACHINE.options().read().write().open(ROOT_PARENT) {
+        let _ = key.remove_value(MESSAGE);
     }
     result.is_err() as i32
 }
@@ -282,8 +283,11 @@ fn apply(devices: &[String]) -> Done {
 fn put_on(guid: &str, slot: u32) -> Done {
     let (endpoint, _) = endpoint(guid).ok_or("The device is no longer there")?;
     let path = format!(r"{endpoint}\FxProperties");
-    let effects = writable(&endpoint, &path)?;
     let note = LOCAL_MACHINE.create(note(guid)).say("noting the device")?;
+    if LOCAL_MACHINE.open(&path).is_err() {
+        note.set_u32(ADDED_KEY, 1).say("noting the device")?;
+    }
+    let effects = writable(&endpoint, &path)?;
     let (plain, list) = (slot_value(slot), list_value(slot));
     let classes = effects.get_multi_string(&list).ok();
     let original = if classes.is_some() { String::new() } else { effects.get_string(&plain).unwrap_or_default() };
@@ -339,6 +343,12 @@ fn take_off(guid: &str) -> Done {
         if note.get_u32(ENHANCEMENTS_WERE_OFF).is_ok() {
             effects.set_u32(ENHANCEMENTS_OFF, 1).say("turning audio enhancements back off")?;
         }
+        // Unless somebody else has put something in it since.
+        let empty = effects.values().is_ok_and(|mut v| v.next().is_none()) && effects.keys().is_ok_and(|mut k| k.next().is_none());
+        drop(effects);
+        if note.get_u32(ADDED_KEY).is_ok() && empty {
+            let _ = LOCAL_MACHINE.remove_tree(path);
+        }
     }
     let _ = std::fs::remove_file(place::settings(guid));
     let _ = std::fs::remove_file(place::status(guid));
@@ -389,7 +399,7 @@ fn unregister() -> Done {
     {
         audio.remove_value(PROTECTED).say("protecting Windows' audio again")?;
     }
-    for key in [format!(r"{CLASSES}\{}", place::clsid()), format!(r"{EFFECTS}\{}", place::clsid()), r"SOFTWARE\RustyMix".into()] {
+    for key in [format!(r"{CLASSES}\{}", place::clsid()), format!(r"{EFFECTS}\{}", place::clsid()), ROOT_PARENT.into()] {
         if LOCAL_MACHINE.open(&key).is_ok() {
             LOCAL_MACHINE.remove_tree(key).say("removing the engine's registration")?;
         }

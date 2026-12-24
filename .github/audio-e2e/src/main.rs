@@ -281,11 +281,61 @@ impl Lab {
     }
 }
 
+/// Which registry entries make Windows run the engine on a recording device.
+fn probe(mixer: &str) -> Result<()> {
+    let run = |exe: &str, args: &[&str]| {
+        let out = Command::new(exe).args(args).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let short = |id: &str| id.rsplit('.').next().unwrap().to_string();
+    let data = Path::new(r"C:\ProgramData\RustyMix\engine");
+    std::fs::create_dir_all(data).unwrap();
+    std::fs::write(data.join("engine.log"), "").unwrap();
+    let speaker = short(&devices(eRender)?[0].0);
+    println!("{}", run(mixer, &["--engine", &speaker]));
+    let clsid = "{2a6e2bc9-93fd-4334-ae31-7bd13d26a7f7}";
+    for (id, name, _) in devices(eCapture)? {
+        let endpoint = format!(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\{}", short(&id));
+        println!("\n######## {name}\n{}", run("reg", &["query", &endpoint, "/s"]));
+        let fx = format!(r"{endpoint}\FxProperties");
+        for (slots, builder) in [(&[7][..], false), (&[5], false), (&[5, 6, 7], false), (&[5, 6, 7], true), (&[1, 2], true)] {
+            for slot in slots {
+                let class = format!("{{d04e05a6-594b-4fb6-a80d-01af5eed7d1d}},{slot}");
+                print!("{}", run("reg", &["add", &fx, "/v", &class, "/d", clsid, "/f"]).trim());
+                if *slot > 2 {
+                    let modes = format!("{{d3993a3f-99c2-4402-b5ec-a92a0367664b}},{slot}");
+                    let mode = "{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}";
+                    run("reg", &["add", &fx, "/v", &modes, "/t", "REG_MULTI_SZ", "/d", mode, "/f"]);
+                }
+            }
+            let service = if builder { "AudioEndpointBuilder" } else { "Audiosrv" };
+            print!("{}", run("powershell", &["-c", &format!("Restart-Service {service} -Force; Start-Service Audiosrv")]));
+            sleep(500);
+            std::fs::write(data.join("engine.log"), "").unwrap();
+            println!("\n== slots {slots:?}, builder restarted {builder}");
+            for call in [false, true] {
+                let d = devices(eCapture)?.into_iter().find(|d| d.0 == id).unwrap().2;
+                let heard = open(&d, call).and_then(Ear::new).and_then(|e| e.listen(700)).map(|v| v.len());
+                println!("call {call}: {heard:?} samples\n{}", std::fs::read_to_string(data.join("engine.log")).unwrap());
+            }
+            run("reg", &["delete", &fx, "/va", "/f"]);
+        }
+    }
+    let log = "Get-WinEvent -LogName Microsoft-Windows-Audio/Operational,Microsoft-Windows-CodeIntegrity/Operational,System \
+               -MaxEvents 40 | Format-Table TimeCreated,ProviderName,Id,Message -Wrap | Out-String -Width 220";
+    println!("{}", run("powershell", &["-c", log]));
+    println!("{}", run(mixer, &["--engine"]));
+    Ok(())
+}
+
 fn main() -> Result<()> {
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
     let args: Vec<String> = std::env::args().collect();
     if args[1] == "play" {
         return play(&args[2], &args[3], args[4].parse().unwrap());
+    }
+    if args[1] == "probe" {
+        return probe(&args[2]);
     }
     let dir = std::env::temp_dir().join("rustymix-e2e");
     let _ = std::fs::remove_dir_all(&dir);

@@ -73,6 +73,7 @@ pub unsafe extern "system" fn DllGetClassObject(rclsid: *const GUID, riid: *cons
     }
     catch_unwind(AssertUnwindSafe(|| unsafe {
         *ppv = null_mut();
+        log(|| format!("asked for {:?}", *rclsid));
         if *rclsid != CLSID {
             return CLASS_E_CLASSNOTAVAILABLE;
         }

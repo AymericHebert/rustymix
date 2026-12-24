@@ -766,7 +766,7 @@ impl MixerWindow {
                         }))
                     })
                     .when(there, |el| {
-                        el.child(button(format!("engine-out-{i}"), format!("Remove {what}"), false, p, cx, move |t| {
+                        el.child(button(format!("engine-out-{i}"), if mic { "Remove from microphone" } else { "Remove headset EQ" }, false, p, cx, move |t| {
                             crate::setup::request(t.shared.clone(), rest.iter().cloned().collect())
                         }))
                     }),
