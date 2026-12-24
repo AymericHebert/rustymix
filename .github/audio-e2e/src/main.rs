@@ -124,6 +124,7 @@ fn play(id: &str, kind: &str, hz: f64) -> Result<()> {
         let clock: IAudioClock = c.GetService()?;
         let size = c.GetBufferSize()?;
         let (mut n, mut seed) = (0u64, 88172645463325252u64);
+        let mut fan = 0.;
         c.Start()?;
         let t = Instant::now();
         while t.elapsed() < Duration::from_secs(240) {
@@ -137,7 +138,9 @@ fn play(id: &str, kind: &str, hz: f64) -> Result<()> {
                         seed ^= seed << 13;
                         seed ^= seed >> 7;
                         seed ^= seed << 17;
-                        ((seed >> 32) as f64 / u32::MAX as f64 - 0.5) * 0.1
+                        // Rumbling like a fan. RNNoise is made for rooms: on pure white hiss its result varies widely.
+                        fan += (((seed >> 32) as f64 / u32::MAX as f64 - 0.5) * 0.3 - fan) * 0.2;
+                        fan
                     }
                 } as f32;
                 b.add(2 * i).write_unaligned(x);
@@ -337,7 +340,7 @@ fn main() -> Result<()> {
             mixer.kill();
         }
         noise.kill();
-        lab.check("noise as Discord hears it, dB", level[0], -40. ..=-25.);
+        lab.check("noise as Discord hears it, dB", level[0], -45. ..=-25.);
         lab.check("change with noise cancellation, dB", level[1] - level[0], -200. ..=-12.);
     } else {
         println!("skipped: needs two cables");
