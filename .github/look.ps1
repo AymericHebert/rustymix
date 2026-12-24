@@ -21,7 +21,10 @@ $w = [Math]::Min(1120, $screen.Width); $t = [Math]::Min(720, $screen.Height - 40
 function Click($x, $y) { [U]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 200; [U]::mouse_event(2,0,0,0,[UIntPtr]::Zero); [U]::mouse_event(4,0,0,0,[UIntPtr]::Zero); Start-Sleep 2 }
 function Shot($name) {
   $b = [System.Drawing.Bitmap]::new($w, $t); $g = [System.Drawing.Graphics]::FromImage($b)
-  $g.CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$out\$name.png"); $g.Dispose(); $b.Dispose()
+  $g.CopyFromScreen(0, 0, 0, 0, $b.Size); $m = [System.IO.MemoryStream]::new(); $b.Save($m, [System.Drawing.Imaging.ImageFormat]::Png)
+  $text = [Convert]::ToBase64String($m.ToArray()); "@@ $name"
+  for ($i = 0; $i -lt $text.Length; $i += 4000) { "@=" + $text.Substring($i, [Math]::Min(4000, $text.Length - $i)) }
+  $g.Dispose(); $b.Dispose()
 }
 [U]::MoveWindow($h, 0, 0, $w, $t, $true) | Out-Null; [U]::SetForegroundWindow($h) | Out-Null
 Start-Sleep 2; Shot 1-mixer
@@ -30,4 +33,5 @@ Click ($left + 120) 56; Shot 2-equalizer
 Click ($left + 313) 56; Shot 3-microphone
 Click ($left + 215) 56; Shot 4-profiles
 Stop-Process $app
+Get-Content look\log.txt
 exit 0

@@ -37,11 +37,6 @@ jobs:
         if: matrix.os == 'windows-2025'
         shell: pwsh
         run: .github/look.ps1
-      - uses: actions/upload-artifact@v4
-        if: matrix.os == 'windows-2025'
-        with:
-          name: look
-          path: look
       - name: Listen
         working-directory: .github/audio-e2e
         run: cargo run --release --locked -- ../../target/debug/rustymix.exe
