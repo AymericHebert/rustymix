@@ -123,7 +123,7 @@ fn play(id: &str, kind: &str, hz: f64) -> Result<()> {
         let r: IAudioRenderClient = c.GetService()?;
         let clock: IAudioClock = c.GetService()?;
         let size = c.GetBufferSize()?;
-        let (mut n, mut seed) = (0u64, 1u32);
+        let (mut n, mut seed) = (0u64, 88172645463325252u64);
         c.Start()?;
         let t = Instant::now();
         while t.elapsed() < Duration::from_secs(240) {
@@ -134,8 +134,10 @@ fn play(id: &str, kind: &str, hz: f64) -> Result<()> {
                     "tone" => (n as f64 * hz * TAU / 48000.).sin() * 0.125,
                     "clicks" => if n % 24000 < 24 { 0.5 } else { 0. },
                     _ => {
-                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                        (seed as f64 / u32::MAX as f64 - 0.5) * 0.1
+                        seed ^= seed << 13;
+                        seed ^= seed >> 7;
+                        seed ^= seed << 17;
+                        ((seed >> 32) as f64 / u32::MAX as f64 - 0.5) * 0.1
                     }
                 } as f32;
                 b.add(2 * i).write_unaligned(x);
@@ -193,7 +195,7 @@ impl Lab {
         let kid = Command::new(&self.mixer)
             .arg("--tray")
             .env("RUSTYMIX_CONFIG_DIR", &self.dir)
-            .env("RUST_LOG", "rustymix=debug")
+            .env("RUST_LOG", "rustymix=info,warn")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log)

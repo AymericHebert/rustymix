@@ -304,10 +304,11 @@ mod tests {
         assert!(s.voice.suppression);
         // Unknown listeners never block the microphone.
         assert!(s.patch(MIC, &d, false).unwrap().is_some());
-        d[4].listening = Some(false);
+        let cable = d.iter().position(|d| d.id == "cable").unwrap();
+        d[cable].listening = Some(false);
         assert_eq!(s.patch(MIC, &d, false), Err("Waiting for a recording app"));
         assert_eq!(s.patch(MIC, &d, true).unwrap().unwrap().to, "headset");
-        d[4].listening = Some(true);
+        d[cable].listening = Some(true);
         assert_eq!(s.patch(MIC, &d, false).unwrap().unwrap().to, "feed");
         assert_eq!(cable_end(&d, "headset"), None);
     }
