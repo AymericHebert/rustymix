@@ -267,16 +267,18 @@ impl Lab {
         fan.kill();
         Ok(rms(&sound))
     }
-    /// How long after an app plays a click it is heard, in ms (the middle of several, over three starts).
+    /// How long after an app plays a click it is heard, in ms. Where in Windows' 10 ms cycle a stream happens to start changes
+    /// it by as much, so this is the mean of several starts.
     fn delay(&self) -> Result<f64> {
         let mut all = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..8 {
+            let mut these = Vec::new();
             let app = self.app("click.exe", &self.ends[0], "clicks", 0.);
             let ear = Ear::new(open(&self.end(1, eCapture)?, false)?)?;
-            sleep(1000);
+            sleep(700);
             ear.packets()?;
             let mut last = f64::MIN;
-            for _ in 0..100 {
+            for _ in 0..60 {
                 sleep(20);
                 let start: Option<f64> = std::fs::read_to_string(self.dir.join("clicks")).ok().and_then(|s| s.parse().ok());
                 for (at, s) in ear.packets()? {
@@ -284,16 +286,17 @@ impl Lab {
                         let t = at as f64 / 10_000. + i as f64 / 48.;
                         if x.abs() > 0.2 && t - last > 100. {
                             last = t;
-                            all.extend(start.map(|start| (t - start + 100.).rem_euclid(500.) - 100.));
+                            these.extend(start.map(|start| (t - start + 100.).rem_euclid(500.) - 100.));
                         }
                     }
                 }
             }
             app.kill();
+            these.sort_by(f64::total_cmp);
+            all.push(these.get(these.len() / 2).copied().unwrap_or(f64::NAN));
         }
         println!("     clicks heard after {all:.1?}");
-        all.sort_by(f64::total_cmp);
-        Ok(all.get(all.len() / 2).copied().unwrap_or(f64::NAN))
+        Ok(all.iter().sum::<f64>() / all.len() as f64)
     }
     /// Everything about the two devices that the setup may touch, as the registry has it.
     fn registry(&self) -> String {

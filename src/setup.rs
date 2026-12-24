@@ -695,11 +695,14 @@ fn use_device(guid: &str, mic: bool) -> windows::core::Result<IAudioClient> {
 /// before either (taken by a program for itself, or forbidden) gets the benefit of the doubt.
 fn works(guid: &str, mic: bool, usable: bool) -> bool {
     let status = place::status(guid);
-    let (began, mut client) = (Instant::now(), None);
-    // (devices come back a moment after the service)
-    while began.elapsed() < Duration::from_secs(5) {
+    // (devices come back a moment after the service, but with the first sound Windows has started all it is going to start)
+    let (mut until, mut client) = (Instant::now() + Duration::from_secs(5), None);
+    while Instant::now() < until {
         if client.is_none() {
             client = use_device(guid, mic).map_err(|e| eprintln!("using the device: {e}")).ok();
+            if client.is_some() {
+                until = Instant::now() + Duration::from_secs(2);
+            }
         }
         if client.is_some() && status.exists() {
             return true;

@@ -4,7 +4,7 @@ name: Audio
 on:
   push:
     branches: ['claude/**']
-    paths: &paths ['src/**', 'engine/**', 'sound/**', 'build.rs', 'Cargo.*', '.github/audio-e2e/**', '.github/workflows/audio.yml', '.github/virtual-cable.ps1', '.github/look.ps1']
+    paths: &paths ['src/**', 'engine/**', 'sound/**', 'build.rs', 'Cargo.*', '.github/audio-e2e/**', '.github/workflows/audio.yml', '.github/virtual-cable.ps1']
   pull_request:
     paths: *paths
   workflow_dispatch:
@@ -33,10 +33,6 @@ jobs:
       - name: Virtual sound devices
         shell: pwsh
         run: .github/virtual-cable.ps1
-      - name: Look
-        if: matrix.os == 'windows-2025'
-        shell: pwsh
-        run: .github/look.ps1
       - name: Listen
         working-directory: .github/audio-e2e
         run: cargo run --release --locked -- ../../target/debug/rustymix.exe
