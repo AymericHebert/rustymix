@@ -606,6 +606,8 @@ impl Render for MixerWindow {
                 Page::Mixer => self.mixer_page(&f, &p, cx).into_any_element(),
                 Page::Apps => self.apps_page(&f, &p, cx).into_any_element(),
                 Page::Headset => self.headset_page(&f, &p, cx).into_any_element(),
+                // (alone, or it would open below the edge of the window)
+                Page::Settings if self.uninstalling => self.uninstall_tile(&f, &p, cx).into_any_element(),
                 Page::Settings => self.settings_page(&f, &p, window, cx).into_any_element(),
             }
         };

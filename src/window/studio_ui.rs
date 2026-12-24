@@ -809,7 +809,10 @@ impl MixerWindow {
                             .child(div().text_sm().child("Uninstall RustyMix"))
                             .child(note("Take RustyMix and everything it has added to Windows off this PC.".into())),
                     )
-                    .when(!asked, |el| el.child(button("uninstall", "Uninstall…", false, p, cx, |t| t.uninstalling = true))),
+                    .when(!asked, |el| {
+                        let open = button("uninstall", "Uninstall…", false, p, cx, |t| t.uninstalling = true);
+                        el.child(div().rounded(px(6.)).border_1().border_color(p.border).child(open))
+                    }),
             )
             .when(asked && f.setting_up, |el| el.child(note("Waiting for Windows. RustyMix closes when it is done.".into())))
             .when(asked && !f.setting_up, |el| {
