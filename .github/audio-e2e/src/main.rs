@@ -268,12 +268,20 @@ impl Lab {
         self.hear_app("voice.exe", kind)
     }
     fn hear_app(&self, name: &str, kind: &str) -> Result<f64> {
-        let app = self.app(name, &self.ends[0], kind, TONES[0]);
-        let ear = Ear::new(open(&self.end(1, eCapture)?, false)?)?;
-        sleep(2000);
-        let sound = ear.listen(1000)?;
-        app.kill();
-        Ok(analyse(&sound, TONES).0[0])
+        // (again if the machine dropped some sound, as in `hear_for`: a jump in the tone falsifies its level)
+        for last in [false, false, true] {
+            let app = self.app(name, &self.ends[0], kind, TONES[0]);
+            let ear = Ear::new(open(&self.end(1, eCapture)?, false)?)?;
+            sleep(2000);
+            let sound = ear.listen(1000)?;
+            app.kill();
+            let ([level, _], rest) = analyse(&sound, TONES);
+            if rest <= -55. || last {
+                return Ok(level);
+            }
+            println!("     {name}, {kind}: {level:.2} dB, but uneven (rest {rest:.1} dB)");
+        }
+        unreachable!()
     }
     /// The level of a fan as a program hears it from the microphone `mic`, the end of a cable played into at `room`.
     fn fan(&self, [room, mic]: [usize; 2], call: bool) -> Result<f64> {

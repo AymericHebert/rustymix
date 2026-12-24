@@ -687,6 +687,8 @@ impl MixerWindow {
         };
         let (keep, there) = (other(f), *health != Health::Absent && !f.setting_up);
         let rest = keep.clone();
+        // (the Microphone page has its own)
+        let pick = self.page == Page::Equalizer;
         tile(p)
             .p_3()
             .flex()
@@ -721,12 +723,12 @@ impl MixerWindow {
                     }),
             )
             .when_some(f.setup_error.clone(), |el, e| el.child(div().text_xs().text_color(p.danger).child(e)))
-            .when(!mic || there, |el| {
+            .when(pick || there, |el| {
                 el.child(
                     h_flex()
                         .gap_3()
-                        .when(!mic, |el| {
-                            el.child("Output").child(div().w(px(280.)).child(self.device_button(HEADSET, false, f, p, cx)))
+                        .when(pick, |el| {
+                            el.child(NAMES[i]).child(div().w(px(280.)).child(self.device_button(i, mic, f, p, cx)))
                         })
                         .child(div().flex_1())
                         .when(there, |el| {

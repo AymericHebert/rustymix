@@ -105,7 +105,7 @@ impl Studio {
             }
             if old.source.is_empty() && !self.headset.shapes() {
                 self.headset = Strip { output: std::mem::take(&mut self.headset.output), ..old };
-            } else {
+            } else if old.eq.preamp != 0. || old.eq.bands.iter().any(|b| b.db != 0.) {
                 let name = format!("{name} EQ");
                 self.library.entry(name.clone()).or_insert(Equalizer { name, ..old.eq });
             }
@@ -225,6 +225,9 @@ mod tests {
         assert_eq!(s.strips[2], Strip { output: "speakers".into(), ..Default::default() });
         assert_eq!(s.library["Media EQ"].preamp, -3.);
         assert_eq!(s.clone().updated(), s);
+        // A flat one is not worth keeping.
+        let boost = r#"{"strips":[{"source":"bus","boost":3.0},{},{},{},{}]}"#;
+        assert_eq!(serde_json::from_str::<Studio>(boost).unwrap().updated(), Studio::default());
     }
 
     #[test]
