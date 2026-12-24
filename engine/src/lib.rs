@@ -97,32 +97,3 @@ fn log(message: impl FnOnce() -> String) {
         let _ = writeln!(file, "{} {}", std::process::id(), message());
     }
 }
-
-/// (temporary) How long the work takes and how far apart the calls are, in microseconds.
-struct Timed(std::time::Instant);
-static LONGEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static APART: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
-impl Timed {
-    fn new() -> Self {
-        use std::sync::atomic::Ordering::Relaxed;
-        let now = START.elapsed().as_micros() as u64;
-        let last = LAST.swap(now, Relaxed);
-        if last > 0 {
-            APART.fetch_max(now - last, Relaxed);
-        }
-        CALLS.fetch_add(1, Relaxed);
-        Self(std::time::Instant::now())
-    }
-}
-impl Drop for Timed {
-    fn drop(&mut self) {
-        LONGEST.fetch_max(self.0.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-fn timing() {
-    use std::sync::atomic::Ordering::Relaxed;
-    log(|| format!("timing: {} calls, longest work {} us, furthest apart {} us", CALLS.swap(0, Relaxed), LONGEST.swap(0, Relaxed), APART.swap(0, Relaxed)));
-}

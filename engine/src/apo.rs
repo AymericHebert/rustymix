@@ -650,7 +650,6 @@ unsafe extern "system" fn m_process(
             return;
         }
         let rt = &mut *a.rt();
-        let _timed = crate::Timed::new();
         let filter = !a.broken.load(Ordering::Relaxed);
         if catch_unwind(AssertUnwindSafe(|| process(rt, filter, nin, pin, nout, pout))).is_err() {
             a.broken.store(true, Ordering::Relaxed);

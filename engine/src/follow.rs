@@ -74,7 +74,6 @@ fn follow(guid: &str, mut control: Control, stop: HANDLE) {
             }
             last = text;
         }
-        crate::timing();
         let events: Vec<HANDLE> = [stop].into_iter().chain(change).collect();
         let woken = unsafe { WaitForMultipleObjects(&events, false, LOOK) };
         if woken == WAIT_OBJECT_0 {

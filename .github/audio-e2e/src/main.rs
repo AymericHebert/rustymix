@@ -319,55 +319,6 @@ impl Lab {
     }
 }
 
-/// (temporary) Sound through both cables at once, the engine on one of them, in turn. Where are the gaps?
-fn gaps(lab: &mut Lab, data: &Path) -> Result<()> {
-    let mut total = [0; 2];
-    for round in 0..6 {
-        lab.engine(&[0]);
-        std::fs::write(data.join("engine.log"), "").unwrap();
-        let mixer = lab.mixer(-6., 2, false);
-        let apps = [0, 3].map(|i| lab.app(if i == 0 { "with.exe" } else { "without.exe" }, &lab.ends[i], "tone", 1000.));
-        let ears = [Ear::new(open(&lab.end(1, eCapture)?, false)?)?, Ear::new(open(&lab.end(2, eCapture)?, false)?)?];
-        sleep(1500);
-        for e in &ears {
-            e.packets()?;
-        }
-        let (start, mut sound) = (Instant::now(), [Vec::new(), Vec::new()]);
-        while start.elapsed() < Duration::from_secs(60) {
-            sleep(20);
-            for (s, e) in sound.iter_mut().zip(&ears) {
-                s.extend(e.packets()?.into_iter().flat_map(|p| p.1));
-            }
-        }
-        for (i, s) in sound.iter().enumerate() {
-            let parts: Vec<_> = s.as_chunks::<480>().0.iter().collect();
-            let odd = parts.windows(2).enumerate().filter_map(|(i, p)| {
-                let change = rms(&p[0].iter().zip(p[1].iter()).map(|(a, b)| a - b).collect::<Vec<_>>());
-                (change > -50.).then_some(i as f64 / 100.)
-            });
-            let mut times: Vec<f64> = Vec::new();
-            for t in odd {
-                if times.last().is_none_or(|l| t - l > 0.1) {
-                    times.push(t);
-                }
-            }
-            total[i] += times.len();
-            println!("ok   round {round}, {} engine, {:.1} s heard: gaps at {times:?}", if i == 0 { "with   " } else { "without" }, s.len() as f64 / 48000.);
-        }
-        for app in apps {
-            app.kill();
-        }
-        mixer.kill();
-        let log = std::fs::read_to_string(data.join("engine.log")).unwrap_or_default();
-        let timing: Vec<_> = log.lines().filter(|l| l.contains("timing")).collect();
-        println!("{}", timing[timing.len().saturating_sub(30)..].join("\n"));
-        lab.ends.reverse(); // the other cable next: [headset, ear, mic, voice] is a palindrome of roles
-    }
-    println!("ok   gaps with the engine {}, without {}", total[0], total[1]);
-    lab.engine(&[]);
-    Ok(())
-}
-
 fn main() -> Result<()> {
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
     let args: Vec<String> = std::env::args().collect();
@@ -396,10 +347,6 @@ fn main() -> Result<()> {
     let data = Path::new(r"C:\ProgramData\RustyMix\engine");
     std::fs::create_dir_all(data).unwrap();
     std::fs::write(data.join("engine.log"), "").unwrap();
-
-    if args.get(2).is_some_and(|a| a == "gaps") {
-        return gaps(&mut lab, data);
-    }
 
     println!("\n# as it is");
     let before = lab.registry();
