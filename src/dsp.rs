@@ -1,4 +1,6 @@
 //! Stateful stereo processing at 48 kHz. One processor per bridge, never shared between routes.
+mod steady;
+
 use crate::studio::{Band, Filter, Strip, Voice};
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
@@ -64,7 +66,7 @@ pub struct Processor {
     bands: Option<[Band; 10]>,
     filters: [Coeff; 10],
     active: usize,
-    noise: Option<Box<nnnoiseless::DenoiseState<'static>>>,
+    noise: Option<(steady::Steady, Box<nnnoiseless::DenoiseState<'static>>)>,
     dry: Vec<f32>,
     envelope: f32,
     gate: f32,
@@ -88,16 +90,18 @@ pub fn splice(queue: &mut VecDeque<f32>, cut: usize) -> bool {
 impl Processor {
     fn denoise(&mut self, pcm: &mut [f32; SAMPLES], strength: f32) {
         let input = std::array::from_fn::<_, FRAMES, _>(|i| (pcm[2 * i] + pcm[2 * i + 1]) * 16384.);
-        let mut wet = [0.; FRAMES];
-        let noise = self.noise.get_or_insert_with(nnnoiseless::DenoiseState::new);
-        noise.process_frame(&mut wet, &input);
-        // The overlap-add synthesis delays the wet signal by one frame.
-        self.dry.resize(FRAMES, 0.);
+        let (mut quiet, mut wet) = (input, [0.; FRAMES]);
+        let (steady, voice) = self.noise.get_or_insert_with(|| (steady::Steady::new(), nnnoiseless::DenoiseState::new()));
+        steady.process(&mut quiet);
+        voice.process_frame(&mut wet, &quiet);
+        // Each stage delays the wet signal by one frame.
+        self.dry.resize(2 * FRAMES, 0.);
         for (i, pair) in pcm.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let dry = self.dry[i];
             pair.fill((dry + strength.clamp(0., 1.) * (wet[i] - dry)) / 32768.);
         }
-        self.dry.copy_from_slice(&input);
+        self.dry.copy_within(FRAMES.., 0);
+        self.dry[FRAMES..].copy_from_slice(&input);
     }
     pub fn process(&mut self, pcm: &mut [f32; SAMPLES], strip: &Strip, mic: Option<&Voice>) {
         if let Some(v) = mic {

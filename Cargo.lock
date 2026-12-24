@@ -6253,6 +6253,7 @@ dependencies = [
  "log",
  "nnnoiseless",
  "raw-window-handle",
+ "realfft",
  "reqwest",
  "rf-glass",
  "serde",

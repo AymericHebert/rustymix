@@ -52,6 +52,8 @@ Discord, OBS and games record from a Windows recording device, and only a signed
 
 Use **Test for 10s** to hear yourself. The strength, noise gate, compressor and EQ apply as you change them. **Mute send** silences only the processed microphone; **Mute device** mutes it for every app.
 
+Two stages remove noise: the first takes out what stays the same, such as a fan or hiss, and RNNoise then takes out keyboards and other sounds that are not a voice. A note held for more than about two seconds, as in singing, fades like a fan does. Turn the suppression off for that.
+
 The physical microphone opens only while an app records from the cable, checked once per second. **Always stream** keeps it open. RustyMix must be running, in the tray is enough, or the cable is silent. Never send the microphone to speakers.
 
 The [RustyMix Microphone driver](../driver/README.md) would replace VB-CABLE but is not signed by Microsoft, so Windows does not load it on a normal PC.
