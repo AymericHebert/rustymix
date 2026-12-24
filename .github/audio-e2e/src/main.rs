@@ -198,7 +198,7 @@ impl Lab {
         let kid = Command::new(&self.mixer)
             .arg("--tray")
             .env("RUSTYMIX_CONFIG_DIR", &self.dir)
-            .env("RUST_LOG", "rustymix=info,warn")
+            .env("RUST_LOG", "rustymix=debug,warn")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log)
@@ -309,11 +309,18 @@ fn main() -> Result<()> {
     println!("\n# added delay");
     let game = lab.app("game.exe", &id, "clicks", 0.);
     sleep(1500);
-    let direct = delay(&lab, &ear)?;
-    let mixer = lab.mixer(-1., off);
-    let through = delay(&lab, &ear)?;
-    lab.check("added delay, ms", through - direct, 0. ..=60.);
-    mixer.kill();
+    let mut added = Vec::new();
+    for _ in 0..5 {
+        let direct = delay(&lab, &ear)?;
+        let mixer = lab.mixer(-1., off);
+        let through = delay(&lab, &ear)?;
+        mixer.kill();
+        sleep(1000);
+        println!("     added {:.1} ms", through - direct);
+        added.push(through - direct);
+    }
+    let worst = added.into_iter().fold(0., f64::max);
+    lab.check("most added delay of five starts, ms", worst, 0. ..=60.);
     game.kill();
 
     println!("\n# microphone: noise into one cable, through rustymix into the other, recorded there as Discord would");
