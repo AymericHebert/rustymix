@@ -61,16 +61,25 @@ pub fn classify(
     })
 }
 
-/// App routing preferences can be shared by several PIDs. One failed or
-/// ambiguous owner keeps that whole executable off the shared bus.
+/// Windows can share an output preference across multiple PIDs. Keep the
+/// current preference during asynchronous startup or a session handoff.
+/// Routing directly during that gap can bounce an app between two devices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Route {
+    Direct,
+    Hold,
+    Bus,
+}
+
 #[derive(Default)]
-pub struct Decisions(BTreeMap<String, bool>);
+pub struct Decisions(BTreeMap<String, Route>);
 impl Decisions {
-    pub fn report(&mut self, key: &str, ready: bool) {
-        *self.0.entry(key.into()).or_insert(true) &= ready;
+    pub fn report(&mut self, key: &str, route: Route) {
+        let decision = self.0.entry(key.into()).or_insert(route);
+        *decision = route.min(*decision);
     }
-    pub fn ready(&self, key: &str) -> bool {
-        self.0.get(key).copied().unwrap_or(false)
+    pub fn route(&self, key: &str) -> Route {
+        self.0.get(key).copied().unwrap_or(Route::Hold)
     }
 }
 
@@ -110,11 +119,13 @@ mod tests {
         s[1].unique = false;
         assert!(classify(1, &s, &parents, 9, "bus").is_err());
         let mut d = Decisions::default();
-        d.report("chat", false);
-        d.report("chat", true);
-        d.report("game", true);
-        assert!(!d.ready("chat"));
-        assert!(d.ready("game"));
-        assert!(!d.ready("unknown"));
+        d.report("chat", Route::Direct);
+        d.report("chat", Route::Bus);
+        d.report("game", Route::Bus);
+        assert_eq!(d.route("chat"), Route::Direct);
+        assert_eq!(d.route("game"), Route::Bus);
+        assert_eq!(d.route("inactive"), Route::Hold);
+        d.report("game", Route::Hold);
+        assert_eq!(d.route("game"), Route::Hold);
     }
 }

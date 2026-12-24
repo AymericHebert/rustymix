@@ -6,6 +6,7 @@ mod bridge;
 mod effect;
 mod loopback;
 mod policy;
+use crate::streams::Route;
 use crate::studio::{DEFAULT, Device, MIC};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -199,7 +200,7 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
                     [] => "Waiting for an app".into(),
                     [one] => one.state.clone(),
                     _ if studio.strips[i].source.is_empty() => format!("Meter only · {} apps", rows.len()),
-                    _ => format!("Live EQ · {}/{}", rows.iter().filter(|r| r.state == "Live EQ").count(), rows.len()),
+                    _ => format!("Live EQ · {}/{}", report.live[i], rows.len()),
                 };
             }
         }
@@ -208,11 +209,18 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
         for s in sessions.values_mut() {
             if rescan && s.pid != 0 && program_name(s.pid).as_ref() == Some(&s.key) {
                 let i = config.category_of(&s.key).index();
-                let target = if report.decisions.ready(&s.key) { &config.studio.strips[i].source } else { &targets[i] };
-                s.route_error = match &mut router {
-                    Some(r) => r.apply(s.pid, &s.key, target).is_err(),
-                    None => !target.is_empty(),
+                let decision = if per_app[i].as_ref().is_some_and(|p| !p.from.is_empty()) {
+                    report.decisions.route(&s.key)
+                } else {
+                    Route::Direct
                 };
+                if decision != Route::Hold {
+                    let target = if decision == Route::Bus { &config.studio.strips[i].source } else { &targets[i] };
+                    s.route_error = match &mut router {
+                        Some(r) => r.apply(s.pid, &s.key, target).is_err(),
+                        None => !target.is_empty(),
+                    };
+                }
             }
             if s.route_error {
                 status[config.category_of(&s.key).index()] = "Windows routing unavailable".into()

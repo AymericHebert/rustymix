@@ -10,7 +10,7 @@ fn gain(db: f32) -> f32 {
 }
 
 // Normalized RBJ biquad coefficients. Use double precision for low frequency poles.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Coeff([f64; 5]);
 impl Coeff {
     pub fn new(b: Band) -> Self {
@@ -60,6 +60,9 @@ impl Coeff {
 #[derive(Default)]
 pub struct Processor {
     history: [[[f64; 2]; 10]; 2],
+    bands: Option<[Band; 10]>,
+    filters: [Coeff; 10],
+    active: usize,
     noise: Option<Box<nnnoiseless::DenoiseState<'static>>>,
     dry: Vec<f32>,
     envelope: f32,
@@ -93,21 +96,30 @@ impl Processor {
                 self.dry.clear()
             }
         }
-        let eq = strip.eq.bands.map(Coeff::new);
+        // Each active process has its own DSP state. Compile filters only
+        // on edits and keep flat bands out of the per-sample loop.
+        let bands = (!strip.bypass).then_some(strip.eq.bands);
+        if self.bands != bands {
+            self.bands = bands;
+            self.active = 0;
+            self.history = Default::default();
+            if let Some(bands) = bands {
+                for b in bands.into_iter().filter(|b| b.db != 0.) {
+                    self.filters[self.active] = Coeff::new(b);
+                    self.active += 1;
+                }
+            }
+        }
+        let eq = &self.filters[..self.active];
         let scale = gain(strip.boost.clamp(0., 12.) + if strip.bypass { 0. } else { strip.eq.preamp.clamp(-30., 12.) })
             * mic.map_or(1., |m| m.volume.clamp(0., 1.));
         let gate = mic.filter(|v| v.gate).map(|v| gain(v.threshold.clamp(-80., 0.)));
         let ratio = mic.filter(|v| v.compress).map(|v| v.ratio.clamp(1., 12.)).unwrap_or(if strip.smart { 3. } else { 1. });
-        if strip.bypass {
-            self.history = Default::default()
-        }
         for pair in pcm.as_chunks_mut::<2>().0 {
             for (ch, x) in pair.iter_mut().enumerate() {
                 let mut y = if x.is_finite() { *x as f64 } else { 0. };
-                if !strip.bypass {
-                    for (c, z) in eq.iter().zip(&mut self.history[ch]) {
-                        y = c.run(y, z)
-                    }
+                for (c, z) in eq.iter().zip(&mut self.history[ch]) {
+                    y = c.run(y, z)
                 }
                 *x = y as f32 * scale;
             }
@@ -160,6 +172,28 @@ mod tests {
         p.process(&mut audio, &s, None);
         assert_eq!(audio, old);
     }
+    #[test]
+    fn disabling_bands_discards_their_history() {
+        let mut p = Processor::default();
+        let mut strip = Strip::default();
+        strip.eq.bands[2].db = 4.;
+        let mut block = [0.2; SAMPLES];
+        p.process(&mut block, &strip, None);
+        assert_eq!(p.active, 1);
+        strip.eq.bands[2].db = 0.;
+        block.fill(0.);
+        p.process(&mut block, &strip, None);
+        assert_eq!(p.active, 0);
+        assert_eq!(block, [0.; SAMPLES]);
+        strip.eq.bands[8].db = -8.;
+        p.process(&mut block, &strip, None);
+        assert_eq!(p.active, 1);
+        assert_eq!(block, [0.; SAMPLES]);
+        strip.bypass = true;
+        p.process(&mut block, &strip, None);
+        assert_eq!(p.active, 0);
+    }
+
     #[test]
     fn voice_controls_and_silence() {
         let mut p = Processor::default();

@@ -4,7 +4,7 @@
 use super::{Session, bridge::Bridge, loopback, program_name};
 use crate::{
     model::{Balance, Config},
-    streams::{Decisions, Owner, Path, classify},
+    streams::{Decisions, Owner, Path, Route, classify},
     studio::{MIC, Patch},
 };
 use std::collections::{HashMap, HashSet};
@@ -19,6 +19,7 @@ pub struct Apps {
 pub struct Report {
     pub decisions: Decisions,
     pub rows: [Vec<crate::shared::StreamRow>; MIC],
+    pub live: [usize; MIC],
 }
 impl Apps {
     pub fn update(
@@ -44,7 +45,7 @@ impl Apps {
             if s.pid == 0 || unsafe { s.control.GetState() }.ok() != Some(AudioSessionStateActive) {
                 continue;
             }
-            if unsafe { s.volume.GetMute() }.is_ok_and(|v| v.as_bool()) {
+            if !unsafe { s.volume.GetMute() }.is_ok_and(|v| !v.as_bool()) {
                 muted.insert(s.pid);
             }
             owners.push(Owner { pid: s.pid, key: s.key.clone(), endpoint: s.endpoint.clone(), unique: s.unique });
@@ -54,6 +55,7 @@ impl Apps {
         owners.sort_by_key(|s| s.pid);
         let mut keep = HashSet::new();
         let mut seen = HashSet::new();
+        let mut pending = Vec::new();
         for owner in &owners {
             let pid = owner.pid;
             let key = &owner.key;
@@ -74,7 +76,7 @@ impl Apps {
             });
             match result {
                 Err(reason) => {
-                    report.decisions.report(key, false);
+                    report.decisions.report(key, Route::Direct);
                     row.state = reason.into();
                 }
                 Ok(path) => {
@@ -86,24 +88,55 @@ impl Apps {
                         (key.clone(), i, Bridge::for_app(i, patch.clone(), &config.studio.strips[i], pid))
                     });
                     let silent = muted.contains(&pid) || config.session_level(key, balance) <= 0.;
-                    let (ready, peak, error) = bridge.app_update(&config.studio.strips[i], path == Path::Live && !silent);
-                    report.decisions.report(key, ready && path != Path::Preview && error.is_none());
+                    let (ready, peak, error) = bridge.app_update(&config.studio.strips[i]);
+                    let route = if error.is_some() || path == Path::Preview {
+                        Route::Direct
+                    } else if ready {
+                        Route::Bus
+                    } else {
+                        Route::Hold
+                    };
+                    report.decisions.report(key, route);
                     row.peak = peak;
-                    row.state = error.unwrap_or_else(|| {
-                        match path {
-                            _ if !ready => "Starting",
-                            Path::Preview => "Meter only",
-                            Path::Waiting => "Waiting for bus",
-                            Path::Live if silent => "Muted",
-                            Path::Live => "Live EQ",
-                        }
-                        .into()
-                    });
+                    if ready && path == Path::Live && error.is_none() {
+                        pending.push((i, report.rows[i].len(), silent));
+                    } else {
+                        row.state = error.unwrap_or_else(|| {
+                            if !ready {
+                                "Starting"
+                            } else if path == Path::Preview {
+                                "Meter only"
+                            } else {
+                                "Waiting for bus"
+                            }
+                            .into()
+                        });
+                    }
                 }
             }
             report.rows[i].push(row);
         }
         self.active.retain(|pid, _| keep.contains(pid));
+        // Decide after seeing every PID of an executable. A second PID that
+        // failed to open must not leave the first playing a duplicate copy.
+        let mut forward = HashSet::new();
+        for (i, index, silent) in pending {
+            let row = &mut report.rows[i][index];
+            row.state = match report.decisions.route(&row.key) {
+                Route::Direct => "Direct · check other sessions",
+                Route::Hold => "Waiting for other sessions",
+                Route::Bus if silent => "Muted",
+                Route::Bus => {
+                    forward.insert(row.pid);
+                    report.live[i] += 1;
+                    "Live EQ"
+                }
+            }
+            .into();
+        }
+        for (pid, (_, _, worker)) in &self.active {
+            worker.forward(forward.contains(pid));
+        }
         report
     }
 }

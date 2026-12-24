@@ -68,15 +68,21 @@ impl Bridge {
         });
         Self { patch, control, worker: Some(worker) }
     }
-    pub fn app_update(&self, strip: &Strip, audible: bool) -> (bool, f32, Option<String>) {
+    pub fn forward(&self, audible: bool) {
+        self.control.lock().unwrap().audible = audible;
+    }
+    pub fn app_update(&self, strip: &Strip) -> (bool, f32, Option<String>) {
         let mut c = self.control.lock().unwrap();
-        c.strip.clone_from(strip);
-        c.audible = audible;
+        if c.strip != *strip {
+            c.strip.clone_from(strip);
+        }
         (c.ready, std::mem::take(&mut c.peak), c.error.clone())
     }
     pub fn update(&self, strip: &Strip, voice: &Voice) -> (bool, f32, Option<String>) {
         let mut c = self.control.lock().unwrap();
-        c.strip.clone_from(strip);
+        if c.strip != *strip {
+            c.strip.clone_from(strip);
+        }
         c.voice.clone_from(voice);
         (c.ready, std::mem::take(&mut c.peak), c.error.clone())
     }
@@ -160,7 +166,9 @@ fn stream(patch: &Patch, mic: bool, params: &Mutex<Control>, pid: Option<u32>) -
                     used = 0;
                     audible = c.audible;
                 }
-                strip.clone_from(&c.strip);
+                if strip != c.strip {
+                    strip.clone_from(&c.strip);
+                }
                 voice.clone_from(&c.voice);
                 c.ready = true;
                 c.peak = c.peak.max(peak);
@@ -239,11 +247,11 @@ fn process_loopback_smoke() {
     let worker = Bridge::for_app(0, patch, &strip, std::process::id());
     let start = std::time::Instant::now();
     loop {
-        let (ready, _, err) = worker.app_update(&strip, false);
+        let (ready, _, err) = worker.app_update(&strip);
         assert!(err.is_none(), "{err:?}");
         if ready {
             std::thread::sleep(Duration::from_millis(200));
-            let (ready, _, err) = worker.app_update(&strip, false);
+            let (ready, _, err) = worker.app_update(&strip);
             assert!(ready && err.is_none(), "{err:?}");
             break;
         }
