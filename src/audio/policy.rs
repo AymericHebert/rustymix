@@ -1,9 +1,11 @@
 //! Windows per-app output preferences (the same private WinRT contract as EarTrumpet).
 //! Never change the machine-wide default, or clear another application's preference.
+use std::collections::HashMap;
 use std::ffi::c_void;
 use windows::Win32::Media::Audio::{EDataFlow, ERole, eCommunications, eConsole, eMultimedia, eRender};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::WinRT::RoGetActivationFactory;
-use windows::core::{GUID, HRESULT, HSTRING, IInspectable_Vtbl, IUnknown, Interface, Result};
+use windows::core::{GUID, HRESULT, HSTRING, IInspectable_Vtbl, IUnknown, Interface, Owned, Result};
 
 #[repr(C)]
 struct PolicyTable {
@@ -28,7 +30,11 @@ pub struct Router {
     factory: IUnknown,
     original: Preferences,
     pub changed: bool,
+    /// By path, the last process of each program that was sent somewhere. Windows takes its output back only through a process,
+    /// and as long as the handle is held that also works after the app has closed.
+    held: HashMap<String, (u32, String, Owned<HANDLE>)>,
 }
+const ROLES: [ERole; 3] = [eConsole, eMultimedia, eCommunications];
 impl Router {
     pub fn open(original: Preferences) -> Result<Self> {
         let class = HSTRING::from("Windows.Media.Internal.AudioPolicyConfig");
@@ -36,25 +42,67 @@ impl Router {
             let factory = RoGetActivationFactory::<Policy<CURRENT>>(&class)
                 .map(|p| p.0)
                 .or_else(|_| RoGetActivationFactory::<Policy<LEGACY>>(&class).map(|p| p.0))?;
-            Ok(Self { factory, original, changed: false })
+            Ok(Self { factory, original, changed: false, held: HashMap::new() })
         }
     }
-    /// Quit: every app gets its own output back, whether it is open (`open`, by process) or not.
+    /// Quit: every app gets its own output back, whether it is still open (`open`, by process) or not.
     pub fn give_back(&mut self, open: impl IntoIterator<Item = (u32, String)>) {
-        let all = self.original.clone();
-        for (pid, key) in open {
-            if let Err(e) = self.apply(pid, &key, "") {
+        open.into_iter().for_each(|(pid, key)| self.hold(pid, &key));
+        for key in self.original.keys().cloned().collect::<Vec<_>>() {
+            if let Err(e) = self.release(&key) {
                 log::warn!("the output of {key}: {e}");
             }
         }
-        // Windows only takes a process, which an app that has closed no longer is. It would then stay where it was for good,
-        // whatever output is chosen in Windows. (An open app can also have copies elsewhere under the same name.)
-        for (key, outputs) in &all {
-            match forget(key, outputs) {
-                Ok(()) => self.changed |= self.original.remove(key).is_some(),
-                Err(e) => log::warn!("the output of {key}: {e}"),
+    }
+    fn hold(&mut self, pid: u32, key: &str) {
+        if !self.held.values().any(|h| h.0 == pid)
+            && let Some((process, path)) = super::program(pid)
+            && super::file_name(&path) == key
+        {
+            self.held.insert(path, (pid, key.to_string(), process));
+        }
+    }
+    /// Gives every program called `key` the output back that it had before.
+    fn release(&mut self, key: &str) -> Result<()> {
+        let Some(outputs) = self.original.get(key) else { return Ok(()) };
+        let values = outputs.each_ref().map(|o| HSTRING::from(o.as_str()));
+        for (pid, ..) in self.held.values().filter(|h| h.1 == key) {
+            let before = self.chosen(*pid)?;
+            self.choose(*pid, &before, &values)?;
+        }
+        // (one that has not run since RustyMix started)
+        forget(key, outputs)?;
+        self.original.remove(key);
+        self.changed = true;
+        Ok(())
+    }
+    /// The output chosen in Windows for a process's program, by role. Empty means none, so that it follows Windows' own.
+    fn chosen(&self, pid: u32) -> Result<[HSTRING; 3]> {
+        let mut result: [HSTRING; 3] = Default::default();
+        for (role, current) in ROLES.into_iter().zip(&mut result) {
+            // SAFETY: open retains the original interface pointer. Get returns an owned HSTRING.
+            let hr = unsafe {
+                let this = self.factory.as_raw();
+                ((**(this as *const *const PolicyTable)).get)(this, pid, eRender, role, (current as *mut HSTRING).cast())
+            };
+            // ERROR_NOT_FOUND is returned on some versions when no override exists.
+            if hr.0 as u32 != 0x80070490 {
+                hr.ok()?
             }
         }
+        Ok(result)
+    }
+    fn choose(&self, pid: u32, before: &[HSTRING; 3], values: &[HSTRING; 3]) -> Result<()> {
+        for ((role, now), value) in ROLES.into_iter().zip(before).zip(values) {
+            if now != value {
+                // SAFETY: as above. An empty HSTRING is null, which removes just this app's override.
+                unsafe {
+                    let this = self.factory.as_raw();
+                    ((**(this as *const *const PolicyTable)).set)(this, pid, eRender, role, std::mem::transmute_copy(value)).ok()?
+                }
+            }
+        }
+        Ok(())
     }
     /// What could not be given back is kept for the next time the app plays.
     pub fn save(&mut self, shared: &crate::shared::Shared) {
@@ -69,46 +117,24 @@ impl Router {
         if id.is_empty() && !self.original.contains_key(key) {
             return Ok(());
         }
+        self.hold(pid, key);
+        if id.is_empty() {
+            return self.release(key);
+        }
         let value = if id == crate::studio::DEFAULT {
             HSTRING::new()
         } else {
             HSTRING::from(format!(r"\\?\SWD#MMDEVAPI#{id}#{{e6327cad-dcec-4949-ae8a-991e976a79d2}}"))
         };
-        // SAFETY: open retains the original interface pointer. An empty HSTRING is null,
-        // which removes just this app's override. Get returns an owned HSTRING.
-        unsafe {
-            let this = self.factory.as_raw();
-            let table = &**(this as *const *const PolicyTable);
-            let roles = [eConsole, eMultimedia, eCommunications];
-            let mut before: [HSTRING; 3] = Default::default();
-            for (role, current) in roles.into_iter().zip(&mut before) {
-                let hr = (table.get)(this, pid, eRender, role, (current as *mut HSTRING).cast());
-                // ERROR_NOT_FOUND is returned on some versions when no override exists.
-                if hr.0 as u32 != 0x80070490 {
-                    hr.ok()?
-                }
+        let before = self.chosen(pid)?;
+        if !self.original.contains_key(key) {
+            if before.iter().all(|v| v == &value) {
+                return Ok(());
             }
-            if !self.original.contains_key(key) {
-                if before.iter().all(|v| v == &value) {
-                    return Ok(());
-                }
-                self.original.insert(key.to_string(), before.clone().map(|v| v.to_string_lossy()));
-                self.changed = true;
-            }
-            let originals = &self.original[key];
-            for (i, role) in roles.into_iter().enumerate() {
-                let saved = HSTRING::from(originals[i].as_str());
-                let desired = if id.is_empty() { &saved } else { &value };
-                if &before[i] != desired {
-                    (table.set)(this, pid, eRender, role, std::mem::transmute_copy(desired)).ok()?;
-                }
-            }
-            if id.is_empty() {
-                self.original.remove(key);
-                self.changed = true;
-            }
+            self.original.insert(key.to_string(), before.each_ref().map(|v| v.to_string_lossy()));
+            self.changed = true;
         }
-        Ok(())
+        self.choose(pid, &before, &[value.clone(), value.clone(), value])
     }
 }
 
@@ -121,7 +147,7 @@ fn forget(key: &str, outputs: &[String; 3]) -> Result<()> {
     let Ok(all) = user.open(CHOSEN) else { return Ok(()) };
     for name in all.keys()? {
         let path = format!(r"{CHOSEN}\{name}");
-        let is_it = |path: String| path.rsplit('\\').next().is_some_and(|file| file.to_lowercase() == key);
+        let is_it = |path: String| super::file_name(&path) == key;
         if !user.open(&path).and_then(|k| k.get_string("")).is_ok_and(is_it) {
             continue;
         }

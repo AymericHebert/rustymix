@@ -163,6 +163,19 @@ pub fn run(mixer: &str) -> Result<()> {
     kids.insert(1, room.app(all[1]));
     room.check("RustyMix has quit", &all, 0);
 
+    println!("# closed, and Windows started again, before RustyMix quits");
+    let mixer = room.start(None);
+    room.check("RustyMix sends them to the other output", &all, 1);
+    mixer.kill();
+    kids.drain(..).for_each(Kid::kill);
+    // (as far as sound goes)
+    let _ = Command::new("powershell").args(["-Command", "Restart-Service audiosrv -Force"]).status();
+    sleep(3000);
+    let mixer = room.start(None);
+    room.close(mixer);
+    kids.extend(all.iter().map(|n| room.app(n)));
+    room.check("RustyMix has quit", &all, 0);
+
     kids.into_iter().for_each(Kid::kill);
     println!("{}", std::fs::read_to_string(room.dir.join("log.txt")).unwrap_or_default());
     if room.failed > 0 {
