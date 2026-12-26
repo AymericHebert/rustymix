@@ -14,20 +14,18 @@ publish = false
 rustymix-sound = { path = "sound" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 gpui-kit = "1.0.0"
-# the window's own handle, for HyperGlass
+# the window's own handle, to hide it in the tray
 raw-window-handle = "0.6"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# reads rustyfiles' settings.toml (its accent and HyperGlass look)
+# reads rustyfiles' settings.toml (its accent)
 toml = "0.8"
 dirs = "6"
 log = "0.4"
 env_logger = "0.11"
 
 [target.'cfg(windows)'.dependencies]
-# HyperGlass: rustyfiles' live glass engine (no GPUI in it), the same rev HyperTask uses
-rf-glass = { git = "https://github.com/gelenmedya/rustyfiles", rev = "c9cc4c8a2d257e91e01d15694f2770c3b33ed28c" }
 hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
 tray-icon = "0.28"
 windows-registry = "0.6"

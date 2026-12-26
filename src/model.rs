@@ -107,8 +107,6 @@ pub struct Config {
     /// Started with Windows: stay in the notification area instead of opening the window.
     pub start_hidden: bool,
     pub theme: ThemeChoice,
-    /// Whether the HyperGlass backdrop is enabled for the main window.
-    pub hyperglass_enabled: bool,
     /// Whether closing the window leaves rustymix running in the notification area.
     pub close_to_tray: bool,
 }
@@ -137,7 +135,6 @@ impl Default for Config {
             start_with_windows: false,
             start_hidden: true,
             theme: ThemeChoice::System,
-            hyperglass_enabled: true,
             close_to_tray: true,
         }
     }
@@ -413,11 +410,10 @@ mod tests {
     }
 
     #[test]
-    fn an_old_config_with_missing_fields_still_loads() {
-        let c: Config = serde_json::from_str(r#"{"unassigned":"Media"}"#).unwrap();
+    fn an_old_config_with_missing_or_dropped_fields_still_loads() {
+        let c: Config = serde_json::from_str(r#"{"unassigned":"Media","hyperglass_enabled":true}"#).unwrap();
         assert_eq!(c.unassigned, Category::Media);
         assert_eq!(c.category_of("discord.exe"), Category::Chat);
-        assert!(c.hyperglass_enabled);
         assert!(c.close_to_tray);
     }
 }

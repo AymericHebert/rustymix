@@ -1,14 +1,12 @@
 //! rustymix mixes Game, Chat, Media and Aux on any Windows output. Balance Game and Chat with the on-screen slider
 //! or a compatible SteelSeries ChatMix wheel. Its window is
-//! drawn as rustyfiles draws its own (gpui-kit on rustyfiles' GPUI, HyperGlass behind it).
+//! drawn as rustyfiles draws its own (gpui-kit on rustyfiles' GPUI).
 //!
 //! `rustymix` opens the window; `rustymix --tray` (how Windows starts it, if asked to) stays in the notification area.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[cfg_attr(not(windows), allow(dead_code))]
 mod arctis;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod glass;
 mod look;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod model;
@@ -224,7 +222,7 @@ fn open_mixer(cx: &mut App) {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1120.), px(720.)), cx))),
         window_min_size: Some(size(px(860.), px(560.))),
         titlebar: base.titlebar.map(|t| TitlebarOptions { title: Some("rustymix".into()), ..t }),
-        window_background: WindowBackgroundAppearance::MicaBackdrop,
+        window_background: WindowBackgroundAppearance::Opaque,
         app_id: Some("rustymix".into()),
         ..base
     };

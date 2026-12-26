@@ -17,8 +17,7 @@ use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _, Styled
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::glass::{Glass, Poll};
-use crate::look::{self, Look, Palette, Sources};
+use crate::look::{self, Palette, Sources};
 use crate::model::{AppKey, Balance, Category, Config, ThemeChoice, display_name};
 use crate::shared::{AppFilter, Headset, LiveApp, Shared};
 
@@ -243,9 +242,7 @@ pub struct MixerWindow {
     landing: Option<Landing>,
     columns: [MeasuredBounds; 4],
     sources: Sources,
-    look: Look,
-    glass: Glass,
-    glass_shown: bool,
+    look: Palette,
     categories: [Entity<SliderState>; 4],
     apps: HashMap<AppKey, Entity<SliderState>>,
     wheel: Entity<SliderState>,
@@ -290,8 +287,7 @@ impl MixerWindow {
         subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| this.refresh_look(window, cx)));
 
         let sources = Sources::default();
-        let base_look = look::resolve(&sources, config.theme.is_dark(look::is_dark(window.appearance())));
-        let look = if config.hyperglass_enabled { base_look } else { look::opaque(base_look) };
+        let look = look::resolve(&sources, config.theme.is_dark(look::is_dark(window.appearance())));
         look::apply(&look, window, cx);
 
         let studio = StudioUi::new(&config.studio, window, cx, &mut subscriptions);
@@ -305,8 +301,6 @@ impl MixerWindow {
             columns: Default::default(),
             sources,
             look,
-            glass: Glass::default(),
-            glass_shown: false,
             categories,
             apps: HashMap::new(),
             wheel,
@@ -316,7 +310,6 @@ impl MixerWindow {
             shown: HashMap::new(),
             _subscriptions: subscriptions,
         };
-        this.start_glass(window, cx);
         this.follow_sources(window, cx);
         this.tick(window, cx);
         this
@@ -339,20 +332,11 @@ impl MixerWindow {
     }
 
     fn refresh_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let base = look::resolve(&self.sources, self.dark(window));
-        let hyperglass_enabled = self.shared.lock().config.hyperglass_enabled;
-        let next = if self.glass_shown {
-            look::over_glass(base, self.sources.rf.hg[4])
-        } else if !hyperglass_enabled {
-            look::opaque(base)
-        } else {
-            base
-        };
+        let next = look::resolve(&self.sources, self.dark(window));
         if next != self.look {
             self.look = next;
             look::apply(&next, window, cx);
         }
-        self.glass.set_dark(next.palette.dark);
         cx.notify();
     }
 
@@ -361,20 +345,7 @@ impl MixerWindow {
         self.refresh_look(window, cx);
     }
 
-    fn set_hyperglass(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.change(|c| c.hyperglass_enabled = enabled);
-        if enabled {
-            self.refresh_look(window, cx);
-            self.start_glass(window, cx);
-        } else {
-            self.glass.stop();
-            self.glass_shown = false;
-            self.refresh_look(window, cx);
-        }
-        cx.notify();
-    }
-
-    /// rustyfiles' accent and HyperGlass look, read now and every few seconds (off this thread), so a change made in
+    /// rustyfiles' accent, read now and every few seconds (off this thread), so a change made in
     /// rustyfiles' Settings shows here too.
     fn follow_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
@@ -382,7 +353,6 @@ impl MixerWindow {
                 let sources = cx.background_executor().spawn(async { look::read_sources() }).await;
                 let go_on = this.update_in(cx, |t, window, cx| {
                     if t.sources != sources {
-                        Glass::set_look(sources.rf.hg, sources.rf.hg_freeze_behind);
                         t.sources = sources;
                         t.refresh_look(window, cx);
                     }
@@ -391,54 +361,6 @@ impl MixerWindow {
                     break;
                 }
                 cx.background_executor().timer(Duration::from_secs(4)).await;
-            }
-        })
-        .detach();
-    }
-
-    /// HyperGlass, as rustyfiles and HyperTask start it: Mica while the engine starts, transparent with rustyfiles' washes
-    /// once it draws, Mica for good if it fails.
-    fn start_glass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.shared.lock().config.hyperglass_enabled
-            || !Glass::AVAILABLE
-            || std::env::var_os("RUSTYFILES_NO_BACKDROP").is_some()
-        {
-            return;
-        }
-        Glass::set_look(self.sources.rf.hg, self.sources.rf.hg_freeze_behind);
-        if !self.glass.start(hwnd_of(window), self.look.palette.dark) {
-            log::warn!("HyperGlass did not start: {}", self.glass.failure().unwrap_or_default());
-            return;
-        }
-        let generation = self.glass.generation();
-        cx.spawn_in(window, async move |this, cx| {
-            loop {
-                let Ok(shown) = this.update(cx, |t, _| t.glass.shown()) else { break };
-                cx.background_executor().timer(Duration::from_millis(if shown { 500 } else { 50 })).await;
-                let Ok(go_on) = this.update_in(cx, |t, window, cx| match t.glass.poll(generation) {
-                    Poll::Stop => false,
-                    Poll::Starting => true,
-                    Poll::Running { first } => {
-                        if first {
-                            t.glass_shown = true;
-                            t.refresh_look(window, cx);
-                        }
-                        true
-                    }
-                    Poll::Failed => {
-                        t.glass_shown = false;
-                        // "Transparent" turns on an accent policy the Mica calls don't turn off: clear it first
-                        window.set_background_appearance(WindowBackgroundAppearance::Opaque);
-                        t.look.material = WindowBackgroundAppearance::Opaque;
-                        t.refresh_look(window, cx);
-                        false
-                    }
-                }) else {
-                    break;
-                };
-                if !go_on {
-                    break;
-                }
             }
         })
         .detach();
@@ -550,7 +472,7 @@ fn slider_now(state: &Entity<SliderState>, cx: &App) -> f32 {
     }
 }
 
-/// The window's HWND (0 elsewhere or without one), for HyperGlass.
+/// The window's HWND (0 elsewhere or without one).
 pub(crate) fn hwnd_of(window: &Window) -> isize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
@@ -559,12 +481,12 @@ pub(crate) fn hwnd_of(window: &Window) -> isize {
     }
 }
 
-/// rustyfiles' rim light: a 1 px bright line along the top edge of a piece of glass.
+/// rustyfiles' rim light: a 1 px bright line along the top edge of a tile.
 fn rim(p: &Palette) -> Vec<BoxShadow> {
     vec![BoxShadow { color: p.rim(), offset: point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true }]
 }
 
-/// A tile: one piece of glass on the page.
+/// A tile: one card on the page.
 fn tile(p: &Palette) -> Div {
     div().rounded(px(8.)).bg(p.tile_bg).border_1().border_color(p.border).shadow(rim(p))
 }
@@ -593,7 +515,7 @@ impl Render for MixerWindow {
             self.landing = None;
         }
         let f = self.frame();
-        let p = self.look.palette;
+        let p = self.look;
         let page = if self.studio.picker.is_some() {
             self.devices_page(&f, &p, cx).into_any_element()
         } else {
@@ -717,7 +639,7 @@ impl MixerWindow {
                     .cursor_pointer()
                     .text_xs()
                     .when(on, |el| {
-                        // rustyfiles' selection: a raised pill of glass with the accent bar at its left edge
+                        // rustyfiles' selection: a raised pill with the accent bar at its left edge
                         el.bg(pp.tab_active).border_1().border_color(pp.border).shadow(rim(&pp)).child(
                             div().absolute().left(px(0.)).top(px(10.)).bottom(px(10.)).w(px(3.)).rounded(px(1.5)).bg(pp.accent),
                         )
@@ -1199,13 +1121,6 @@ impl MixerWindow {
 
     fn settings_page(&self, f: &Frame, p: &Palette, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let start = f.config.start_with_windows;
-        let hyperglass = f.config.hyperglass_enabled;
-        let glass_note = if hyperglass && (!Glass::AVAILABLE || self.glass.failure().is_some()
-            || std::env::var_os("RUSTYFILES_NO_BACKDROP").is_some()) {
-            "HyperGlass is unavailable. Using the standard background. Toggle off and on to retry."
-        } else {
-            "Use the built-in frosted-glass backdrop. No separate installation is needed."
-        };
         let close_to_tray = f.config.close_to_tray;
         v_flex()
             .gap_4()
@@ -1218,17 +1133,6 @@ impl MixerWindow {
                     .gap_3()
                     .child(v_flex().flex_1().child(div().text_sm().child("Theme")).child(div().text_xs().text_color(p.text_secondary).child("System follows Windows’ light or dark mode")))
                     .child(self.theme_switch(f.config.theme, p, cx)),
-            )
-            .child(
-                tile(p)
-                    .p_4()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(v_flex().flex_1().child(div().text_sm().child("HyperGlass")).child(div().text_xs().text_color(p.text_secondary).child(glass_note)))
-                    .child(Switch::new("hyperglass").checked(hyperglass).on_click(cx.listener(|this, on: &bool, window, cx| {
-                        this.set_hyperglass(*on, window, cx);
-                    }))),
             )
             .child(
                 tile(p)

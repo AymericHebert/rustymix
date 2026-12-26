@@ -5990,18 +5990,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rf-glass"
-version = "1.3.0"
-source = "git+https://github.com/gelenmedya/rustyfiles?rev=c9cc4c8a2d257e91e01d15694f2770c3b33ed28c#c9cc4c8a2d257e91e01d15694f2770c3b33ed28c"
-dependencies = [
- "crossbeam-channel",
- "log",
- "windows",
- "windows-collections",
- "windows-core",
-]
-
-[[package]]
 name = "rgb"
 version = "0.8.53"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6253,7 +6241,6 @@ dependencies = [
  "log",
  "raw-window-handle",
  "reqwest",
- "rf-glass",
  "rustymix-sound",
  "serde",
  "serde_json",

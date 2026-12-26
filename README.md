@@ -61,7 +61,7 @@ Enable **Headset → Use the SteelSeries ChatMix wheel** for an Arctis 7+, 7P+, 
 
 ### Settings and background audio
 
-- Choose **System**, **Light** or **Dark** and optionally enable the bundled HyperGlass backdrop. RustyMix follows the rustyfiles accent when available.
+- Choose **System**, **Light** or **Dark**. RustyMix follows the rustyfiles accent when available.
 - **Close to tray** keeps the mix active after you close the window. Use **Quit** to restore each app’s own volume, including hidden apps.
 - Settings and app assignments are saved in `%APPDATA%\rustymix\config.json`.
 
@@ -104,4 +104,4 @@ The executable is written to `target\release\rustymix.exe`. See the [release gui
 
 ## License and credits
 
-Released under the [MIT license](LICENSE). The audio engine and its setup are adapted from [rustyeq](https://github.com/gelenmedya/rustyeq) by Özer Güzel. The window styling and HyperGlass integration use code from [HyperTask](https://github.com/gelenmedya/hypertask) and [rustyfiles](https://github.com/gelenmedya/rustyfiles). The SteelSeries receiver protocol is documented by [HeadsetControl](https://github.com/Sapd/HeadsetControl).
+Released under the [MIT license](LICENSE). The audio engine and its setup are adapted from [rustyeq](https://github.com/gelenmedya/rustyeq) by Özer Güzel. The window styling uses code from [HyperTask](https://github.com/gelenmedya/hypertask) and [rustyfiles](https://github.com/gelenmedya/rustyfiles). The SteelSeries receiver protocol is documented by [HeadsetControl](https://github.com/Sapd/HeadsetControl).
