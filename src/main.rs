@@ -124,6 +124,16 @@ fn main() {
             }
         })
         .detach();
+        // Whatever ends the program, the apps get their sound back first: Quit has done so already, but the last window can close
+        // without the icon, or Windows shut down.
+        {
+            let shared = shared.clone();
+            cx.on_app_quit(move |_| {
+                give_back(&shared);
+                async {}
+            })
+            .detach();
+        }
         #[cfg(windows)]
         if cx.has_global::<Tray>() {
             cx.set_global(TrayPresent);
@@ -181,6 +191,25 @@ fn uninstall_now() -> i32 {
             platform::tell(&format!("RustyMix is not uninstalled. {e}."));
             1
         }
+    }
+}
+
+/// Has the audio thread give everything back, if it has not yet, and saves what that changed.
+fn give_back(shared: &Shared) {
+    if shared.lock().uninstalled {
+        return;
+    }
+    shared.lock().restore_and_stop = true;
+    let since = Instant::now();
+    while !shared.lock().stopped && since.elapsed() < Duration::from_millis(1500) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let config = {
+        let mut s = shared.lock();
+        std::mem::take(&mut s.dirty).then(|| s.config.clone())
+    };
+    if let Some(Err(e)) = config.map(|c| shared::save_config(&c)) {
+        log::warn!("settings not saved: {e}");
     }
 }
 

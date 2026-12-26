@@ -2,7 +2,7 @@ name: Routes
 on:
   push:
     branches: ['claude/**']
-    paths: ['.github/workflows/routes.yml', '.github/audio-e2e/src/routes.rs']
+    paths: ['.github/workflows/routes.yml', '.github/audio-e2e/src/routes.rs', 'src/**']
 permissions:
   contents: read
 jobs:

@@ -103,13 +103,11 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
             if !config.studio.keep_engine {
                 engine.stop();
             }
+            if let Some(r) = &mut router {
+                let open = sessions.values().filter(|s| s.pid != 0 && program_name(s.pid).as_ref() == Some(&s.key));
+                r.give_back(open.map(|s| (s.pid, s.key.clone())));
+            }
             for s in sessions.values_mut() {
-                if s.pid != 0
-                    && let Some(r) = &mut router
-                    && program_name(s.pid).as_ref() == Some(&s.key)
-                {
-                    let _ = r.apply(s.pid, &s.key, "");
-                }
                 // (one that was never seen before has been left alone)
                 let Some(back) = config.app_volume.get(&s.key).map(|v| v.clamp(0., 1.)) else { continue };
                 let _ = unsafe { s.volume.SetMasterVolume(back, &OUR_CONTEXT) };

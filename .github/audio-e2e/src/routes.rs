@@ -48,127 +48,109 @@ struct Room {
     mixer: PathBuf,
     /// Windows' output at the start, and the other one.
     ends: [String; 2],
+    failed: usize,
 }
 impl Room {
-    fn app(&self, name: &str, tag: &str) -> Kid {
+    fn app(&self, name: &str) -> Kid {
         let exe = self.dir.join(name);
         if !exe.exists() {
+            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
             std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
         }
-        Kid(Command::new(exe).args(["where", self.dir.join(tag).to_str().unwrap()]).spawn().unwrap())
+        let _ = std::fs::remove_file(exe.with_extension("txt"));
+        let kid = Kid(Command::new(&exe).args(["where", exe.with_extension("txt").to_str().unwrap()]).spawn().unwrap());
+        sleep(1000);
+        kid
     }
-    fn at(&self, tag: &str) -> String {
-        sleep(400);
-        let text = std::fs::read_to_string(self.dir.join(tag)).unwrap_or("nothing".into());
-        let name = |id: &str| match self.ends.iter().position(|e| e == id) {
-            Some(0) => "first".to_string(),
-            Some(_) => "OTHER".into(),
-            None => id.to_string(),
-        };
-        text.lines().map(name).collect::<Vec<_>>().join(" ")
+    /// All of `apps` have to be on `end`.
+    fn check(&mut self, what: &str, apps: &[&str], end: usize) {
+        sleep(500);
+        for app in apps {
+            let text = std::fs::read_to_string(self.dir.join(app).with_extension("txt")).unwrap_or_default();
+            let ok = text.lines().count() == 3 && text.lines().all(|l| l == self.ends[end]);
+            println!("{} {what}: {app}{}", if ok { "ok  " } else { "FAIL" }, if ok { String::new() } else { format!(" is on {text:?}") });
+            self.failed += !ok as usize;
+        }
     }
-    fn say(&self, what: &str, tags: &[&str]) {
-        println!("  {what}: {}", tags.iter().map(|t| format!("{t} [{}]", self.at(t))).collect::<Vec<_>>().join(", "));
-    }
-    /// RustyMix with the Game group on `output`.
+    /// Runs RustyMix as it was, or with new settings and the Game group on `output`.
     fn start(&self, output: Option<&str>) -> Kid {
-        let path = self.dir.join("config.json");
         if let Some(output) = output {
-            let text = format!(
-                r#"{{"close_to_tray":false,"studio":{{"strips":[{{"output":{output:?}}},{{}},{{}},{{}},{{}}]}}}}"#
-            );
-            std::fs::write(&path, text).unwrap();
+            let strips = format!(r#"[{{"output":{output:?}}},{{}},{{}},{{}},{{}}]"#);
+            let text = format!(r#"{{"close_to_tray":false,"studio":{{"strips":{strips}}}}}"#);
+            std::fs::write(self.dir.join("config.json"), text).unwrap();
         }
         let log = std::fs::File::options().create(true).append(true).open(self.dir.join("log.txt")).unwrap();
         let mixer = Command::new(&self.mixer).env("RUSTYMIX_CONFIG_DIR", &self.dir).stderr(log).spawn().unwrap();
-        sleep(6000);
+        sleep(5000);
         Kid(mixer)
     }
-    fn quit(&self, mut mixer: Kid) {
-        let id = mixer.0.id().to_string();
-        let _ = Command::new("taskkill").args(["/pid", &id]).status();
-        for _ in 0..50 {
+    /// Closes the window, which ends RustyMix when it does not stay in the notification area.
+    fn close(&mut self, mut mixer: Kid) {
+        let _ = Command::new("taskkill").args(["/pid", &mixer.0.id().to_string()]).stdout(Stdio::null()).status();
+        for _ in 0..60 {
             if mixer.0.try_wait().unwrap().is_some() {
                 return;
             }
             sleep(100);
         }
-        println!("  RustyMix did not quit");
+        println!("FAIL RustyMix did not quit");
+        self.failed += 1;
         mixer.kill();
     }
-    fn saved(&self) {
-        let text = std::fs::read_to_string(self.dir.join("config.json")).unwrap_or_default();
-        let at = text.find("previous_outputs").unwrap_or(0);
-        println!("  saved: {}", text[at..].chars().take(700).filter(|c| !c.is_whitespace()).collect::<String>());
-    }
-}
-fn registry(what: &str) {
-    println!("--- registry, {what}");
-    let out = Command::new("reg").args(["query", r"HKCU\Software\Microsoft\Multimedia\Audio", "/s"]).output().unwrap();
-    println!("{}", String::from_utf8_lossy(&out.stdout));
 }
 
 pub fn run(mixer: &str) -> Result<()> {
     let dir = std::env::temp_dir().join("rustymix-routes");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let all: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
-    let first = unsafe { all.GetDefaultAudioEndpoint(eRender, eConsole)?.GetId()?.to_string().unwrap() };
     let list = devices(eRender)?;
-    list.iter().for_each(|d| println!("{} {}{}", d.1, d.0, if d.0 == first { " (Windows' output)" } else { "" }));
-    let other = list.into_iter().find(|d| d.0 != first).expect("two outputs").0;
-    let room = Room { dir, mixer: Path::new(mixer).canonicalize().unwrap(), ends: [first.clone(), other.clone()] };
-    registry("before");
+    list.iter().for_each(|d| println!("{}", d.1));
+    let mut ends = list.into_iter().map(|d| d.0);
+    let ends = [ends.next().expect("an output"), ends.next().expect("two outputs")];
+    let [a, b] = ends.clone();
+    let mut room = Room { dir, mixer: Path::new(mixer).canonicalize().unwrap(), ends, failed: 0 };
+    choose(&a)?;
 
-    println!("# without RustyMix");
-    let a = room.app("open.exe", "open");
-    room.say("Windows on first", &["open"]);
-    choose(&other)?;
-    room.say("Windows on OTHER", &["open"]);
-    choose(&first)?;
+    // (two programs of the same name, as an app and its updater's older copy)
+    let all = ["open.exe", "shut.exe", "one/twin.exe", "two/twin.exe"];
+    let mut kids: Vec<_> = all.iter().map(|n| room.app(n)).collect();
+    room.check("before", &all, 0);
 
-    println!("# RustyMix with the group on OTHER");
-    let (twin1, twin2) = (room.app("twin.exe", "twin1"), room.app("twin.exe", "twin2"));
-    let shut = room.app("shut.exe", "shut");
-    let mixer = room.start(Some(&other));
-    room.say("running", &["open", "twin1", "twin2", "shut"]);
-    room.saved();
-    registry("while routed");
-    shut.kill();
-    sleep(1500);
-    room.quit(mixer);
-    room.say("after Quit", &["open", "twin1", "twin2"]);
-    let shut = room.app("shut.exe", "shut");
-    sleep(1500);
-    room.say("closed before Quit, opened after", &["shut"]);
-    room.saved();
-    registry("after Quit");
-    choose(&other)?;
-    room.say("Windows on OTHER", &["open", "twin1", "twin2", "shut"]);
-    choose(&first)?;
-    room.say("Windows on first", &["open", "twin1", "twin2", "shut"]);
-
-    println!("# RustyMix ended by force, then started again with the group on App device");
-    let mixer = room.start(Some(&other));
-    room.say("running", &["open", "shut"]);
-    mixer.kill();
-    room.say("ended by force", &["open", "shut"]);
-    room.saved();
-    let mixer = room.start(None);
-    room.quit(mixer);
-    room.say("started again and quit", &["open", "shut"]);
-    room.saved();
-
-    println!("# the settings are lost while apps are on OTHER");
-    let mixer = room.start(Some(&other));
-    mixer.kill();
-    let mixer = room.start(Some(&other));
-    room.quit(mixer);
-    room.say("after Quit", &["open", "shut"]);
-    room.saved();
-    for kid in [a, twin1, twin2, shut] {
-        kid.kill();
+    for round in ["first", "second"] {
+        println!("# {round} time");
+        let mixer = room.start((round == "first").then_some(&b));
+        room.check("RustyMix sends them to the other output", &all, 1);
+        for i in [3, 1] {
+            kids.remove(i).kill();
+        }
+        sleep(1500);
+        room.close(mixer);
+        room.check("RustyMix has quit", &["open.exe", "one/twin.exe"], 0);
+        kids.insert(1, room.app(all[1]));
+        kids.insert(3, room.app(all[3]));
+        room.check("closed before that, opened after", &["shut.exe", "two/twin.exe"], 0);
+        choose(&b)?;
+        room.check("the other output chosen in Windows", &all, 1);
+        choose(&a)?;
+        room.check("and back", &all, 0);
     }
+
+    println!("# ended by force, and quit the next time");
+    let mixer = room.start(None);
+    room.check("RustyMix sends them to the other output", &all, 1);
+    mixer.kill();
+    kids.remove(1).kill();
+    let mixer = room.start(None);
+    room.close(mixer);
+    kids.insert(1, room.app(all[1]));
+    room.check("RustyMix has quit", &all, 0);
+
+    kids.into_iter().for_each(Kid::kill);
     println!("{}", std::fs::read_to_string(room.dir.join("log.txt")).unwrap_or_default());
+    if room.failed > 0 {
+        println!("FAILED: {}", room.failed);
+        std::process::exit(1);
+    }
+    println!("all good");
     Ok(())
 }

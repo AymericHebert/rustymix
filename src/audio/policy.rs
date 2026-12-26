@@ -39,8 +39,24 @@ impl Router {
             Ok(Self { factory, original, changed: false })
         }
     }
-    // A process that closed before Quit no longer has a PID we can use to restore it.
-    // Keep its old preferences until it opens an audio session on a later run.
+    /// Quit: every app gets its own output back, whether it is open (`open`, by process) or not.
+    pub fn give_back(&mut self, open: impl IntoIterator<Item = (u32, String)>) {
+        let all = self.original.clone();
+        for (pid, key) in open {
+            if let Err(e) = self.apply(pid, &key, "") {
+                log::warn!("the output of {key}: {e}");
+            }
+        }
+        // Windows only takes a process, which an app that has closed no longer is. It would then stay where it was for good,
+        // whatever output is chosen in Windows. (An open app can also have copies elsewhere under the same name.)
+        for (key, outputs) in &all {
+            match forget(key, outputs) {
+                Ok(()) => self.changed |= self.original.remove(key).is_some(),
+                Err(e) => log::warn!("the output of {key}: {e}"),
+            }
+        }
+    }
+    /// What could not be given back is kept for the next time the app plays.
     pub fn save(&mut self, shared: &crate::shared::Shared) {
         if self.changed {
             let mut s = shared.lock();
@@ -94,4 +110,35 @@ impl Router {
         }
         Ok(())
     }
+}
+
+/// Where Windows keeps the outputs chosen for apps: a key for each program, with its path and a value for each role.
+const CHOSEN: &str = r"Software\Microsoft\Multimedia\Audio\DefaultEndpoint";
+
+/// Puts `outputs` back in Windows' own notes on the program `key`. An empty one means that none was chosen.
+fn forget(key: &str, outputs: &[String; 3]) -> Result<()> {
+    let user = windows_registry::CURRENT_USER;
+    let Ok(all) = user.open(CHOSEN) else { return Ok(()) };
+    for name in all.keys()? {
+        let path = format!(r"{CHOSEN}\{name}");
+        let is_it = |path: String| path.rsplit('\\').next().is_some_and(|file| file.to_lowercase() == key);
+        if !user.open(&path).and_then(|k| k.get_string("")).is_ok_and(is_it) {
+            continue;
+        }
+        let app = user.options().read().write().open(&path)?;
+        for (role, output) in outputs.iter().enumerate() {
+            let value = format!("{role:03}_{:03}", eRender.0);
+            match app.get_string(&value) {
+                Ok(now) if now != *output => {}
+                _ => continue,
+            }
+            if output.is_empty() {
+                app.remove_value(&value)?;
+                let _ = app.remove_value(format!("{value}_p"));
+            } else {
+                app.set_string(&value, output)?;
+            }
+        }
+    }
+    Ok(())
 }
