@@ -30,3 +30,25 @@ jobs:
         with:
           name: rustymix-x64
           path: target/release/rustymix.exe
+      # The window opens and stays open, and a picture shows how it looks on Windows.
+      - name: Open the window
+        shell: powershell
+        timeout-minutes: 3
+        run: |
+          $app = Start-Process target/release/rustymix.exe -PassThru
+          Start-Sleep 12
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $picture = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+          [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+          $picture.Save("$PWD/window.png")
+          $app.Refresh()
+          if ($app.HasExited) { throw "RustyMix closed by itself, with code $($app.ExitCode)" }
+          if ($app.MainWindowHandle -eq 0) { throw "RustyMix shows no window" }
+          Stop-Process $app
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window
+          path: window.png
+          if-no-files-found: ignore

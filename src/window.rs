@@ -1,9 +1,11 @@
-//! Mixer, app assignments, headset controls and settings in the rustyfiles window frame.
+//! The window: its frame and navigation, and the Mixer, Apps, Headset and Settings pages. The rest is in `studio_ui`.
 //!
 //! Nothing here waits: the engine and the headset reader run on their own threads and meet the window in `Shared`, which
 //! is held only to copy in or out.
 
+mod parts;
 mod studio_ui;
+use parts::*;
 use studio_ui::StudioUi;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -11,13 +13,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, TITLE_BAR_HEIGHT, TitleBar, h_flex, v_flex};
+use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue};
+use gpui_kit::component::{Icon, IconName, StyledExt as _, TITLE_BAR_HEIGHT, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::look::{self, Palette, Sources};
+use crate::look::{self, Palette, Sources, Tone};
 use crate::model::{AppKey, Balance, Category, Config, ThemeChoice, display_name};
 use crate::shared::{AppFilter, Headset, LiveApp, Shared};
 
@@ -49,33 +50,22 @@ impl Page {
 
     fn icon(self) -> &'static str {
         match self {
-            Page::Mixer => "icons/sliders-horizontal.svg",
+            Page::Mixer => "icons/sliders-vertical.svg",
             Page::Equalizer => "icons/audio-lines.svg",
             Page::Profiles => "icons/library.svg",
             Page::Microphone => "icons/mic.svg",
             Page::Apps => "icons/layout-grid.svg",
-            Page::Headset => "icons/headset.svg",
+            Page::Headset => "icons/headphones.svg",
             Page::Settings => "icons/settings.svg",
         }
     }
 }
 
-fn category_icon(c: Category) -> &'static str {
-    match c {
-        Category::Game => "icons/gamepad-2.svg",
-        Category::Chat => "icons/headset.svg",
-        Category::Media => "icons/music.svg",
-        Category::Aux => "icons/sliders-vertical.svg",
-    }
+/// What the window's own frame leaves to a page: the width without the navigation and the margins.
+fn room(window: &Window) -> f32 {
+    f32::from(window.viewport_size().width) - NAVIGATION - 44.
 }
-
-fn theme_icon(t: ThemeChoice) -> &'static str {
-    match t {
-        ThemeChoice::System => "icons/monitor.svg",
-        ThemeChoice::Light => "icons/sun.svg",
-        ThemeChoice::Dark => "icons/moon.svg",
-    }
-}
+const NAVIGATION: f32 = 84.;
 
 /// An app being dragged to another category.
 #[derive(Clone)]
@@ -133,45 +123,23 @@ struct AppCard {
     category: Category,
     active: bool,
     volume: f32,
-    peak: f32,
     palette: Palette,
 }
 
 impl AppCard {
     fn row(&self, slider: impl IntoElement) -> Div {
-        let (p, c, vol, name) = (self.palette, self.category, self.volume, &self.name);
-        let color = p.category(c);
+        let p = self.palette;
         v_flex()
-            .gap(px(7.))
-            .px(px(10.))
-            .py(px(9.))
-            .rounded(px(6.))
-            .bg(p.card_bg)
-            .border_1()
-            .border_color(p.border)
+            .pt(px(2.))
             .child(
                 h_flex()
-                    .gap(px(9.))
-                    .items_center()
-                    .child(
-                        div()
-                            .size(px(22.))
-                            .flex_none()
-                            .rounded(px(6.))
-                            .bg(p.category_soft(c))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_xs()
-                            .font_bold()
-                            .text_color(color)
-                            .child(name.chars().next().map(String::from).unwrap_or_default()),
-                    )
-                    .child(div().flex_1().min_w_0().text_sm().truncate().text_color(if self.active { p.text } else { p.text_secondary }).child(name.clone()))
-                    .child(div().text_xs().text_color(p.text_secondary).child(format!("{:.0}%", vol * 100.))),
+                    .gap(px(8.))
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .child(div().flex_1().min_w_0().truncate().text_color(if self.active { p.ink } else { p.sub }).child(self.name.clone()))
+                    .child(div().text_color(p.sub).child(format!("{:.0}%", self.volume * 100.))),
             )
             .child(slider)
-            .child(bar(p.track(), color, self.peak, px(3.)))
     }
 }
 
@@ -189,29 +157,17 @@ fn drag_top(pointer_y: Pixels, grab_y: Pixels) -> Pixels {
 impl Render for DragPreview {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = self.card.palette;
-        let color = p.category(self.card.category);
-        let volume = self.card.volume.clamp(0., 1.);
-        // Passive controls keep the preview out of slider focus and pointer handling.
-        let slider = div().relative().flex().items_center().h_6().w_full()
-            .child(bar(p.track(), color, volume, px(6.)))
-            .child(div().absolute().left(relative(volume)).ml(-px(7.)).size(px(14.))
-                .rounded_full().border_1().border_color(color).bg(white()));
-        let size = self.size;
-        let pointer_y = window.mouse_position().y;
-        let grab_y = self.grab_y;
-        let preview = self.card.row(slider)
-            .relative()
-            .border_color(color)
-            .text_color(p.text)
-            .shadow_lg();
+        // Passive, to keep the preview out of slider focus and pointer handling.
+        let bar = thin(self.card.volume.clamp(0., 1.), p.color(Tone::Group(self.card.category)), &p);
+        let (size, grab_y, pointer_y) = (self.size, self.grab_y, window.mouse_position().y);
+        // (it is outside the window's root, which would give it the font)
+        let preview = self.card.row(bar).absolute().font_family(look::FONT).rounded(px(16.)).bg(p.pop).text_color(p.ink).shadow_lg();
         // The root follows the pointer. Position the child within it to respect the title bar.
-        div().w(size.width).h(size.height).child(
-            preview.absolute().with_animation("lift", Animation::new(Duration::from_millis(110)), move |row, t| {
-                let grow = size.width * (0.022 * t);
-                let top = drag_top(pointer_y, grab_y + px(3.) * t) - (pointer_y - grab_y);
-                row.left(-grow).top(top).w(size.width + grow * 2.).h(size.height + px(4.) * t)
-            }),
-        )
+        div().w(size.width).h(size.height).child(preview.with_animation("lift", entrance(0.7, 0), move |row, t| {
+            let (wide, high) = (px(12. * t), px(6. * t));
+            let top = drag_top(pointer_y, grab_y + high) - (pointer_y - grab_y);
+            row.left(-wide).top(top).px(wide).pt(px(2.) + high).w(size.width + wide * 2.).h(size.height + high * 2.)
+        }))
     }
 }
 
@@ -236,6 +192,10 @@ pub struct MixerWindow {
     studio: StudioUi,
     shared: Shared,
     page: Page,
+    /// Counts the pages opened, so that each comes in anew, and from which side the last one did.
+    turn: usize,
+    from_below: bool,
+    scroll: ScrollHandle,
     /// The uninstall button was clicked, and what it does is being shown.
     uninstalling: bool,
     drag: Option<CardDrag>,
@@ -295,6 +255,9 @@ impl MixerWindow {
             studio,
             shared,
             page: Page::Mixer,
+            turn: 0,
+            from_below: true,
+            scroll: ScrollHandle::new(),
             uninstalling: false,
             drag: None,
             landing: None,
@@ -313,6 +276,21 @@ impl MixerWindow {
         this.follow_sources(window, cx);
         this.tick(window, cx);
         this
+    }
+
+    /// Goes to a page, which comes in from the side it lies on in the navigation.
+    fn open(&mut self, page: Page) {
+        self.studio.picker = None;
+        if page == self.page {
+            return;
+        }
+        let place = |p: Page| Page::ALL.iter().position(|x| *x == p);
+        self.from_below = place(page) > place(self.page);
+        self.turn += 1;
+        self.uninstalling = false;
+        self.scroll.set_offset(Default::default());
+        self.page = page;
+        self.studio.opened(page);
     }
 
     /// Changes the config and marks it for saving.
@@ -481,28 +459,6 @@ pub(crate) fn hwnd_of(window: &Window) -> isize {
     }
 }
 
-/// rustyfiles' rim light: a 1 px bright line along the top edge of a tile.
-fn rim(p: &Palette) -> Vec<BoxShadow> {
-    vec![BoxShadow { color: p.rim(), offset: point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true }]
-}
-
-/// A tile: one card on the page.
-fn tile(p: &Palette) -> Div {
-    div().rounded(px(8.)).bg(p.tile_bg).border_1().border_color(p.border).shadow(rim(p))
-}
-
-fn icon(path: &'static str, color: Hsla) -> Icon {
-    Icon::new(IconName::Info).path(path).small().text_color(color)
-}
-
-fn logo() -> impl IntoElement {
-    use std::sync::{Arc, LazyLock};
-    static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
-        Arc::new(Image::from_bytes(ImageFormat::PNG, include_bytes!("../docs/icon.png").to_vec()))
-    });
-    img(Arc::clone(&LOGO)).size(px(20.)).flex_none()
-}
-
 impl Render for MixerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !cx.has_active_drag() {
@@ -516,25 +472,21 @@ impl Render for MixerWindow {
         }
         let f = self.frame();
         let p = self.look;
-        let page = if self.studio.picker.is_some() {
-            self.devices_page(&f, &p, cx).into_any_element()
-        } else {
-            match self.page {
-                Page::Equalizer => self.eq_page(&f, &p, cx).into_any_element(),
-                Page::Profiles => self.profiles_page(&f, &p, cx).into_any_element(),
-                Page::Microphone => self.mic_page(&f, &p, cx).into_any_element(),
-                Page::Mixer => self.mixer_page(&f, &p, cx).into_any_element(),
-                Page::Apps => self.apps_page(&f, &p, cx).into_any_element(),
-                Page::Headset => self.headset_page(&f, &p, cx).into_any_element(),
-                // (alone, or it would open below the edge of the window)
-                Page::Settings if self.uninstalling => self.uninstall_tile(&f, &p, cx).into_any_element(),
-                Page::Settings => self.settings_page(&f, &p, window, cx).into_any_element(),
-            }
+        let page = match self.page {
+            Page::Mixer => self.mixer_page(&f, &p, window, cx),
+            Page::Equalizer => self.eq_page(&f, &p, window, cx),
+            Page::Profiles => self.profiles_page(&f, &p, window, cx),
+            Page::Microphone => self.mic_page(&f, &p, window, cx),
+            Page::Apps => self.apps_page(&f, &p, window, cx),
+            Page::Headset => self.headset_page(&f, &p, window, cx),
+            Page::Settings => self.settings_page(&f, &p, cx),
         };
+        let from = if self.from_below { 16. } else { -16. };
         v_flex()
             .size_full()
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && this.studio.picker.take().is_some() {
+                    cx.stop_propagation();
                     cx.notify();
                 } else if event.keystroke.key == "escape" && this.drag.take().is_some() {
                     cx.stop_active_drag(window);
@@ -542,244 +494,228 @@ impl Render for MixerWindow {
                     cx.notify();
                 }
             }))
-            .bg(p.window_bg)
-            .text_color(p.text)
-            .child(TitleBar::new().bg(p.titlebar_bg).border_color(p.divider).child(self.title_bar()))
-            .child(self.navigation(&p, cx))
+            .bg(p.bg)
+            .text_color(p.ink)
+            .text_size(px(15.))
+            .child(
+                TitleBar::new()
+                    .bg(p.bg)
+                    .border_color(p.bg)
+                    .text_color(p.sub)
+                    .child(div().pl(px(6.)).text_size(px(14.)).font_semibold().text_color(p.ink).child("RustyMix")),
+            )
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .overflow_hidden()
+                    .gap(px(12.))
+                    .pt(px(4.))
+                    .pl(px(10.))
+                    .child(self.navigation(&p, cx))
                     .child(
-                        v_flex()
-                            .id("page")
+                        div()
+                            .id(("page", self.turn))
                             .flex_1()
                             .min_w_0()
-                            .mx_2()
-                            .my_2()
-                            .rounded(px(8.))
-                            .bg(p.content_bg)
-                            .border_1()
-                            .border_color(p.border)
-                            .px(px(16.))
-                            .py(px(12.))
-                            .gap(px(18.))
+                            .h_full()
                             .overflow_y_scroll()
-                            .when_some(f.engine_error.clone(), |el, e| {
-                                el.child(div().text_sm().text_color(p.danger).child(format!("The audio engine stopped: {e}")))
-                            })
-                            .child(page),
+                            .track_scroll(&self.scroll)
+                            .child(
+                                v_flex()
+                                    .relative()
+                                    .min_h_full()
+                                    .gap(px(14.))
+                                    // (the first two leave room for the ring around what the keyboard is on)
+                                    .pt(px(4.))
+                                    .pl(px(4.))
+                                    .pr(px(18.))
+                                    .pb(px(18.))
+                                    .when_some(f.engine_error.clone(), |el, e| {
+                                        el.child(div().text_color(p.danger).child(format!("The audio engine stopped: {e}")))
+                                    })
+                                    .child(page)
+                                    .with_animation("enter", entrance(1., 0), move |el, t| {
+                                        el.top(px(from * (1. - t))).opacity(0.25 + 0.75 * t)
+                                    }),
+                            ),
                     ),
             )
+            // a click anywhere else closes an open menu, and does nothing more
+            .when(self.studio.picker.is_some(), |el| {
+                el.child(
+                    deferred(div().absolute().left_0().right_0().bottom_0().top(TITLE_BAR_HEIGHT).occlude().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|t, _, _, cx| {
+                            t.studio.picker = None;
+                            cx.notify()
+                        }),
+                    ))
+                    .with_priority(1),
+                )
+            })
     }
 }
 
 impl MixerWindow {
-    fn title_bar(&self) -> impl IntoElement {
-        h_flex()
-            .w_full()
-            .h_full()
-            .pl_1()
-            .pr_2()
-            .gap_2p5()
-            .items_center()
-            .child(logo())
-            .child(div().text_sm().font_semibold().child("rustymix"))
-            .child(div().flex_1())
-    }
-
-    /// System · Light · Dark, as a segmented control in Settings.
-    fn theme_switch(&self, current: ThemeChoice, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let pp = *p;
-        h_flex()
-            .p(px(3.))
-            .gap(px(2.))
-            .rounded(px(8.))
-            .bg(p.tile_bg)
-            .border_1()
-            .border_color(p.border)
-            .children(ThemeChoice::ALL.into_iter().map(move |t| {
-                let on = t == current;
-                div()
-                    .id(("theme", t as usize))
-                    .h(px(26.))
-                    .px(px(10.))
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .text_xs()
-                    .cursor_pointer()
-                    .text_color(if on { pp.text } else { pp.text_secondary })
-                    .when(on, |el| el.bg(pp.tab_active).border_1().border_color(pp.border).shadow(rim(&pp)))
-                    .when(!on, |el| el.hover(|s| s.bg(pp.hover)))
-                    .child(icon(theme_icon(t), if on { pp.text } else { pp.text_secondary }).xsmall())
-                    .child(t.name())
-                    .on_click(cx.listener(move |this, _, window, cx| this.set_theme(t, window, cx)))
-            }))
-    }
-
     fn navigation(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let pp = *p;
-        h_flex().flex_none().justify_center().px_2().py_1().gap_1()
-            .bg(p.sidebar_bg)
+        const STEP: f32 = 66.;
+        let at = Page::ALL.iter().position(|x| *x == self.page).unwrap_or(0);
+        let ring = ring(p);
+        v_flex()
+            .id("navigation")
+            .relative()
+            .flex_none()
+            .w(px(NAVIGATION))
+            .mt(px(4.))
+            .gap(px(4.))
+            .overflow_y_scroll()
+            .child(div().absolute().left_0().w(px(NAVIGATION)).h(px(62.)).rounded(px(18.)).bg(p.ink).with_spring(
+                "place",
+                slide(at as f32 * STEP),
+                |el, y| el.top(px(y)),
+            ))
             .children(Page::ALL.into_iter().map(|page| {
-                let on = page == self.page;
-                div()
-                    .id(page.label())
+                let (on, over, ring) = (page == self.page, p.panel, ring.clone());
+                let ink = if on { p.bg } else { p.sub };
+                press(page.label(), p)
+                    .role(Role::Tab)
                     .relative()
-                    .h(px(36.))
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .text_xs()
-                    .when(on, |el| {
-                        // rustyfiles' selection: a raised pill with the accent bar at its left edge
-                        el.bg(pp.tab_active).border_1().border_color(pp.border).shadow(rim(&pp)).child(
-                            div().absolute().left(px(0.)).top(px(10.)).bottom(px(10.)).w(px(3.)).rounded(px(1.5)).bg(pp.accent),
-                        )
-                    })
-                    .when(!on, |el| el.hover(|s| s.bg(pp.hover)))
-                    .child(icon(page.icon(), if on { pp.accent } else { pp.text_secondary }))
+                    .flex_col()
+                    .gap(px(5.))
+                    .w(px(NAVIGATION))
+                    .h(px(62.))
+                    .rounded(px(18.))
+                    .text_size(px(12.))
+                    .line_height(px(15.))
+                    .text_color(ink)
+                    .when(on, |el| el.font_semibold())
+                    .when(!on, |el| el.hover(move |s| s.bg(over)))
+                    .focus_visible(move |s| s.shadow(ring.into_iter().map(|r| BoxShadow { inset: true, ..r }).collect()))
+                    .child(icon(page.icon(), ink, 20.))
                     .child(page.label())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.studio.picker = None;
-                        this.page = page;
+                        this.open(page);
                         cx.notify();
                     }))
             }))
     }
 
-    fn headset_card(&self, f: &Frame, p: &Palette) -> impl IntoElement {
-        let (title, line, battery, dot) = match (&f.headset, f.config.use_wheel) {
-            (Some(h), true) => {
-                let line = match (h.battery, h.charging) {
-                    (Some(b), true) => format!("Wheel connected · {b}% charging"),
-                    (Some(b), false) => format!("Wheel connected · {b}%"),
-                    (None, _) => "Wheel connected · headset off".into(),
-                };
-                (h.name.clone(), line, h.battery, p.ok())
-            }
-            _ => ("Manual balance".to_string(), "ChatMix is on screen".to_string(), None, p.text_tertiary),
-        };
-        tile(p)
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(h_flex().gap_2().items_center().text_sm().font_semibold().child(div().size(px(8.)).rounded_full().bg(dot)).child(title))
-            .child(div().text_xs().text_color(p.text_secondary).child(line))
-            .when_some(battery, |el, b| el.child(bar(p.track(), p.ok(), f32::from(b) / 100., px(4.))))
-    }
-
     // ------------------------------------------------------------ the Mixer page
 
-    fn mixer_page(&mut self, f: &Frame, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let playing = f.apps.iter().filter(|a| a.active && !f.config.hidden_apps.contains(&a.key)).count();
-        let mut cards: Vec<AnyElement> = Category::ALL.into_iter().map(|c| self.category_card(c, f, p, cx).into_any_element()).collect();
-        cards.push(self.mic_strip(f, p, cx).into_any_element());
+    fn mixer_page(&mut self, f: &Frame, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let width = (room(window) - 48.) / 5.;
+        let mut columns: Vec<AnyElement> =
+            Category::ALL.into_iter().map(|c| self.category_column(c, width, f, p, cx).into_any_element()).collect();
+        columns.push(self.mic_column(width, f, p, cx).into_any_element());
+        let master = f.config.studio.master;
+        let muted = f.config.studio.muted;
         v_flex()
-            .gap(px(12.))
-            .min_h_full()
+            .flex_1()
+            .gap(px(14.))
             .child(
                 h_flex()
-                    .items_baseline()
-                    .gap_3()
-                    .child(div().text_xl().font_semibold().child("Mixer"))
-                    .child(div().text_sm().text_color(p.text_secondary).child(match playing {
-                        0 => "Nothing playing".to_string(),
-                        1 => "1 app playing".to_string(),
-                        n => format!("{n} apps playing"),
-                    }))
-                    .child(div().flex_1())
-                    .when_some(f.headset.as_ref(), |el, h| el.child(div().text_xs().text_color(p.ok()).child(format!("{} connected", h.name)))),
+                    .gap(px(12.))
+                    .child(self.chatmix(f, p))
+                    .child(
+                        h_flex()
+                            .flex_basis(px(0.))
+                            .flex_grow(3.)
+                            .min_w_0()
+                            .gap(px(12.))
+                            .pl(px(20.))
+                            .child(mute("mute-master", "everything", muted, p).on_click(cx.listener(|t, _, _, cx| {
+                                t.change(|c| c.studio.muted = !c.studio.muted);
+                                cx.notify()
+                            })))
+                            .child(div().font_bold().child("Master"))
+                            .child(slider(
+                                self.studio.master(),
+                                "Master volume",
+                                if muted { p.ink.opacity(0.25) } else { p.ink },
+                                14.,
+                                p,
+                                cx,
+                            ))
+                            .child(div().w(px(42.)).flex().justify_end().font_bold().child(format!("{:.0}%", master * 100.))),
+                    ),
             )
-            .child(h_flex().gap_3().items_stretch()
-                .child(self.master_strip(f, p, cx))
-                .child(div().flex_1().child(self.chatmix_strip(f,p))))
-            .child(h_flex().items_stretch().gap_2().children(cards))
+            .child(h_flex().flex_1().items_stretch().gap(px(12.)).children(columns))
     }
 
-    fn chatmix_strip(&self, f: &Frame, p: &Palette) -> impl IntoElement {
-        let live = f.config.use_wheel && f.headset.is_some();
-        let (game, chat) = (p.category(Category::Game), p.category(Category::Chat));
-        let side = |label: &'static str, color: Hsla, value: f32, right: bool| {
-            v_flex()
-                .w(px(64.))
-                .gap_0p5()
-                .when(right, |el| el.items_end())
-                .child(div().text_xs().font_semibold().text_color(color).child(label))
-                .child(div().text_lg().font_semibold().child(format!("{:.0}%", value * 100.)))
+    fn chatmix(&self, f: &Frame, p: &Palette) -> impl IntoElement {
+        let (game, chat) = (p.color(Tone::Group(Category::Game)), p.color(Tone::Group(Category::Chat)));
+        let side = |name: &str, color, v: f32| {
+            div().flex_none().font_bold().text_color(color).child(format!("{name} {:.0}%", v * 100.))
         };
-        let middle = if live {
-            // the wheel turns it: drawn, not a control
-            let pos = (f.balance.position() + 1.) / 2.;
-            div()
-                .relative()
-                .h(px(20.))
-                .w_full()
-                .child(
-                    h_flex()
-                        .absolute()
-                        .top(px(7.))
-                        .left_0()
-                        .right_0()
-                        .h(px(6.))
-                        .rounded_full()
-                        .overflow_hidden()
-                        .child(div().h_full().w(relative(0.5)).bg(game))
-                        .child(div().h_full().w(relative(0.5)).bg(chat)),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(0.))
-                        .left(relative(pos))
-                        .ml(px(-10.))
-                        .size(px(20.))
-                        .rounded_full()
-                        .bg(white())
-                        .border_4()
-                        .border_color(if f.balance.position() > 0. { chat } else { game })
-                        .shadow_md(),
-                )
-                .into_any_element()
-        } else {
-            Slider::new(&self.wheel).bg(p.accent).text_color(white()).accessibility_label("ChatMix balance").into_any_element()
-        };
-        tile(p)
-            .px(px(18.))
-            .py(px(14.))
-            .flex()
-            .items_center()
-            .gap_4()
-            .child(side("GAME", game, f.balance.game, false))
+        // -1 is all Game, 1 all Chat
+        let at = f.balance.position().clamp(-1., 1.);
+        let look = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
             .child(
-                v_flex()
-                    .flex_1()
-                    .gap_1p5()
-                    .child(div().text_xs().text_color(p.text_secondary).text_center().child(if live {
-                        "ChatMix · following your headset’s wheel"
-                    } else {
-                        "ChatMix · drag to balance Game and Chat"
-                    }))
-                    .child(middle),
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(8.))
+                    .h(px(14.))
+                    .rounded(px(7.))
+                    .bg(p.track)
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .h_full()
+                            .left(relative(0.5 + at.min(0.) / 2.))
+                            .w(relative(at.abs() / 2.))
+                            .bg(if at > 0. { chat } else { game }),
+                    )
+                    .child(div().absolute().top_0().h_full().left(relative(0.5)).ml(px(-1.)).w(px(2.)).bg(p.sub)),
             )
-            .child(side("CHAT", chat, f.balance.chat, true))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .h_full()
+                    .left(relative((at + 1.) / 2.))
+                    .ml(px(-8.))
+                    .w(px(16.))
+                    .rounded(px(6.))
+                    .border_x_3()
+                    .border_color(p.bg)
+                    .bg(p.ink),
+            );
+        // the wheel turns it: drawn, not a control
+        let live = f.config.use_wheel && f.headset.is_some();
+        h_flex()
+            .flex_basis(px(0.))
+            .flex_grow(2.)
+            .min_w_0()
+            .gap(px(12.))
+            .child(side("Game", game, f.balance.game))
+            .child(div().relative().flex_1().min_w_0().h(px(30.)).map(|el| {
+                if live { el.child(look) } else { el.child(self.chatmix_pull(px(7.), look.into_any_element(), p)) }
+            }))
+            .child(side("Chat", chat, f.balance.chat))
     }
 
-    fn category_card(&mut self, c: Category, f: &Frame, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let pp = *p;
-        let color = p.category(c);
+    fn chatmix_pull(&self, radius: Pixels, look: AnyElement, p: &Palette) -> Pull {
+        Pull { state: self.wheel.clone(), axis: Axis::Horizontal, name: "ChatMix balance".into(), ring: p.accent, radius, look }
+    }
+
+    fn category_column(&mut self, c: Category, width: f32, f: &Frame, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let tone = Tone::Group(c);
+        let color = p.color(tone);
         let ch = f.config.channel(c).clone();
         let level = f.config.category_level(c, f.balance);
-        let note = if ch.muted {
-            "Muted".to_string()
+        let said = &f.status[c.index()];
+        let note = if !said.is_empty() {
+            said.clone()
+        } else if ch.muted {
+            format!("Set to {:.0}%", ch.volume * 100.)
         } else if (level - ch.volume).abs() > 0.005 {
             format!("{:.0}% effective", level * 100.)
         } else {
@@ -792,29 +728,27 @@ impl MixerWindow {
                 (Some(RowPlacement::App), _) => rows.push(self.app_row(app, c, f, p, cx)),
                 (Some(slot), Some(drag)) => {
                     let target = slot == RowPlacement::Destination;
-                    rows.push(div().relative().h(drag.size.height).flex_none().rounded(px(6.))
-                        .border_1().border_dashed().border_color(if target { color } else { p.border })
-                        .when(target, |el| el.bg(p.category_soft(c)).child(measure(drag.slot.clone())))
+                    rows.push(div().relative().h(drag.size.height).flex_none().rounded(px(12.))
+                        .border_1().border_dashed().border_color(if target { color } else { p.track })
+                        .when(target, |el| el.bg(color.opacity(0.12)).child(measure(drag.slot.clone())))
                         .into_any_element());
                 }
                 _ => {}
             }
         }
+        // The loudest app here, after its own volume: it moves within what the fader lets through.
+        let sound = f.apps.iter()
+            .filter(|a| f.config.category_of(&a.key) == c && !f.config.hidden_apps.contains(&a.key))
+            .map(|a| a.peak * f.config.app_volume(&a.key))
+            .fold(0., f32::max);
         let empty = rows.is_empty();
-        v_flex()
+        let lit = p.lit(tone);
+        card(p.tint(tone))
             .id(("card", c as usize))
             .relative()
-            .child(measure(self.columns[c.index()].clone()))
             .flex_1()
-            .min_w_0()
-            .gap_3()
-            .p(px(10.))
-            .rounded(px(8.))
-            .bg(p.tile_bg)
-            .border_1()
-            .border_color(p.border)
-            .shadow(rim(p))
-            .drag_over::<DraggedApp>(move |s, _, _, _| s.border_color(color).bg(pp.tile_hover))
+            .child(measure(self.columns[c.index()].clone()))
+            .drag_over::<DraggedApp>(move |s, _, _, _| s.bg(lit))
             .on_drop(cx.listener(move |this, d: &DraggedApp, window, cx| {
                 if let Some(drag) = this.drag.take()
                     && drag.target == Some(c) && !cx.reduce_motion()
@@ -835,66 +769,95 @@ impl MixerWindow {
                 cx.notify();
             }))
             .child(
-                h_flex()
-                    .gap_2p5()
-                    .items_center()
-                    .child(div().size(px(32.)).rounded(px(8.)).bg(p.category_soft(c)).flex().items_center().justify_center().child(icon(category_icon(c), color)))
-                    .child(div().flex_1().text_base().font_semibold().child(c.name()))
-                    .child(
-                        div()
-                            .id(("mute", c as usize))
-                            .size(px(32.))
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(p.border)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .when(ch.muted, |el| el.bg(pp.category_soft(c)))
-                            .when(!ch.muted, |el| el.hover(|s| s.bg(pp.hover)))
-                            .child(icon(if ch.muted { "icons/volume-x.svg" } else { "icons/volume-2.svg" }, if ch.muted { color } else { pp.text_secondary }))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.change(|cfg| {
-                                    let m = &mut cfg.channel_mut(c).muted;
-                                    *m = !*m;
-                                });
-                                cx.notify();
-                            })),
-                    ),
+                self.column_head(
+                    c.name(),
+                    mute(("mute", c as usize), c.name(), ch.muted, p).on_click(cx.listener(move |this, _, _, cx| {
+                        this.change(|cfg| {
+                            let m = &mut cfg.channel_mut(c).muted;
+                            *m = !*m;
+                        });
+                        cx.notify();
+                    })),
+                    self.device_button(c.index(), false, f, p, cx),
+                    if ch.muted { None } else { Some(ch.volume) },
+                    note,
+                    color,
+                    width,
+                    p,
+                ),
             )
-            .child(self.device_button(c.index(), false, f, p, cx))
-            .child(self.fader(
-                &self.categories[c.index()], c.name(), color, ch.volume, ch.muted,
-                f.apps.iter()
-                    .filter(|a| f.config.category_of(&a.key) == c && !f.config.hidden_apps.contains(&a.key))
-                    .map(|a| a.peak * level * f.config.app_volume(&a.key))
-                    .fold(0., f32::max),
-                if f.status[c.index()].is_empty() { note } else { f.status[c.index()].clone() },
+            .child(fader(
+                &self.categories[c.index()],
+                format!("{} volume", c.name()),
+                Level {
+                    at: ch.volume,
+                    live: if ch.muted { 0. } else { level.min(ch.volume) * sound.sqrt().min(1.) },
+                    color,
+                    ink: p.ink,
+                    off: ch.muted,
+                },
+                c.index(),
+                170.,
                 p,
             ))
-            .child(div().h(px(1.)).bg(p.border).mt_1())
-            .when(empty, |el| el.child(div().py_2().text_sm().text_color(pp.text_secondary).child("Drag an app here")))
-            .children(rows)
+            .child(
+                self.tail(c.index())
+                    .when(empty, |el| el.child(note_line("Drag an app here", p)))
+                    .children(rows),
+            )
+    }
+
+    /// The name, the mute button, the device and the big number that head a column of the Mixer.
+    #[allow(clippy::too_many_arguments)]
+    fn column_head(
+        &self,
+        name: &'static str,
+        mute: impl IntoElement,
+        device: impl IntoElement,
+        volume: Option<f32>,
+        note: String,
+        color: Hsla,
+        width: f32,
+        p: &Palette,
+    ) -> Div {
+        let (text, size) = match volume {
+            Some(v) => (format!("{:.0}", v * 100.), (width * 0.28).clamp(44., 60.)),
+            None => ("Muted".into(), (width * 0.22).clamp(30., 48.)),
+        };
+        v_flex()
+            .flex_none()
+            .pt(px(16.))
+            .pl(px(18.))
+            .pr(px((width * 0.085).min(16.)))
+            .pb(px(12.))
+            .child(h_flex().gap(px(4.)).child(div().flex_1().min_w_0().truncate().text_size(px(20.)).font_bold().child(name)).child(mute))
+            .child(device)
+            .child(div().pt(px(6.)).text_color(color).text_size(px(size)).line_height(px(60.)).font_bold().whitespace_nowrap().child(text))
+            .child(div().h(px(20.)).truncate().text_size(px(14.)).line_height(px(20.)).text_color(p.sub).child(note))
+    }
+
+    /// The part of a column under its fader.
+    fn tail(&self, place: usize) -> Stateful<Div> {
+        v_flex().id(("tail", place)).flex_none().h(px(188.)).overflow_y_scroll().pt(px(12.)).px(px(18.)).pb(px(10.))
     }
 
     fn app_row(&mut self, a: &LiveApp, c: Category, f: &Frame, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let volume = f.config.app_volume(&a.key);
-        let card = AppCard {
-            name: display_name(&a.key).into(),
-            category: c,
-            active: a.active,
-            volume,
-            peak: (a.peak * f.config.category_level(c, f.balance) * volume).clamp(0., 1.),
-            palette: *p,
-        };
-        let slider = self.app_slider(&a.key, volume * 100., cx);
+        let card = AppCard { name: display_name(&a.key).into(), category: c, active: a.active, volume, palette: *p };
+        let state = self.app_slider(&a.key, volume * 100., cx);
         let bounds = MeasuredBounds::default();
         let mixer = cx.weak_entity();
-        let row = card.row(Slider::new(&slider).bg(p.category(c)).text_color(white())
-                .accessibility_label(format!("{} volume", card.name)))
+        let row = card.row(div().relative().h(px(26.)).child(Pull {
+                state,
+                axis: Axis::Horizontal,
+                name: format!("{} volume", card.name).into(),
+                ring: p.accent,
+                radius: px(8.),
+                look: thin(volume.clamp(0., 1.), p.color(Tone::Group(c)), p).into_any_element(),
+            }))
             .id(SharedString::from(format!("app-{}", a.key)))
             .relative()
+            .flex_none()
             .child(measure(bounds.clone()))
             .cursor_grab()
             .on_drag(DraggedApp { key: a.key.clone() }, move |app, grab, _, cx| {
@@ -911,9 +874,8 @@ impl MixerWindow {
         if let Some(landing) = self.landing.as_ref().filter(|l| l.key == a.key) {
             let delta = landing.delta;
             return deferred(row.with_animation("settle", Animation::new(SETTLE), move |row, t| {
-                let remaining = (1. - t).powi(3);
+                let remaining = 1. - settle(t);
                 row.left(delta.x * remaining).top(delta.y * remaining)
-                    .when(t < 0.8, |el| el.shadow_lg())
             })).into_any_element();
         }
         row.into_any_element()
@@ -921,119 +883,128 @@ impl MixerWindow {
 
     // ------------------------------------------------------------ Apps
 
-    fn apps_page(&mut self, f: &Frame, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn apps_page(&mut self, f: &Frame, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let pp = *p;
         let rows = self.filter.rows(&f.config, &f.apps, &self.search.read(cx).value());
         let filter = self.filter;
-        let unassigned = f.config.unassigned;
         v_flex()
-            .gap_4()
-            .child(div().text_xl().font_semibold().child("Apps"))
-            .child(div().text_sm().text_color(p.text_secondary).child(
-                "Hidden apps are muted and removed from the Mixer. Show them again to restore their volume.",
-            ))
+            .gap(px(14.))
             .child(
-                tile(p)
-                    .p_3()
+                heading("Apps")
+                    .child(div().flex_1().min_w(px(180.)).text_color(p.sub).child("Hidden apps are muted and removed from the Mixer."))
+                    .child(field(&self.search, "Search apps", p.panel, true, p, window, cx).w(px(280.))),
+            )
+            .child(
+                panel(p)
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap_3()
-                    .child(div().text_sm().child("New apps go to"))
-                    .child(self.category_chips("new", unassigned, p, cx, |cfg, c| cfg.unassigned = c))
+                    .gap_x(px(14.))
+                    .gap_y(px(10.))
+                    .py(px(10.))
+                    .pl(px(20.))
+                    .pr(px(12.))
+                    .child(div().font_semibold().child("New apps go to"))
+                    .child(self.category_chips("new", f.config.unassigned, p, cx, |cfg, c| cfg.unassigned = c))
                     .child(div().flex_1())
-                    .child(div().w(px(200.)).child(Input::new(&self.new_rule).small()))
-                    .child(
-                        div()
-                            .id("add-rule")
-                            .px_3()
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .text_sm()
-                            .cursor_pointer()
-                            .bg(p.accent)
-                            .text_color(p.accent_text)
-                            .child("Add")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let state = this.new_rule.clone();
-                                this.add_rule(&state, window, cx);
-                            })),
-                    ),
+                    .child(field(&self.new_rule, "Program to add", p.hi, false, p, window, cx).w(px(170.)))
+                    .child(button("add-rule", "Add", p).on_click(cx.listener(|this, _, window, cx| {
+                        let state = this.new_rule.clone();
+                        this.add_rule(&state, window, cx);
+                    }))),
             )
-            .child(
-                h_flex().gap_2()
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.search).small().cleanable(true)))
-                    .children(AppFilter::OPTIONS.into_iter().map(|(choice, label)| {
-                        div().id(label).px_2().py_1().rounded(px(6.)).text_xs().cursor_pointer()
-                            .when(filter == choice, |el| el.bg(pp.accent).text_color(pp.accent_text))
-                            .when(filter != choice, |el| el.text_color(pp.text_secondary).hover(|s| s.bg(pp.hover)))
-                            .child(label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.filter = choice;
-                                cx.notify();
-                            }))
-                    })),
-            )
-            .when(rows.is_empty(), |el| el.child(div().text_sm().text_color(pp.text_secondary).child("No apps match this search and filter.")))
-            .children(rows.into_iter().map(|(k, playing)| {
+            .child(h_flex().flex_wrap().gap(px(6.)).children(AppFilter::OPTIONS.into_iter().map(|(choice, label)| {
+                chip(label, label, filter == choice, [p.ink, p.bg, p.panel], 40., p).on_click(cx.listener(move |this, _, _, cx| {
+                    this.filter = choice;
+                    cx.notify();
+                }))
+            })))
+            .when(rows.is_empty(), |el| el.child(nothing("No apps match this search and filter.", p)))
+            .child(v_flex().gap(px(6.)).children(rows.into_iter().map(|(k, playing)| {
                 let c = f.config.category_of(&k);
                 let has_rule = f.config.assign.contains_key(&k);
                 let hidden = f.config.hidden_apps.contains(&k);
-                let hide_key = k.clone();
-                let key = k.clone();
-                let forget_key = k.clone();
-                tile(&pp)
-                    .px_3()
-                    .py_2()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_sm().truncate().child(display_name(&k)))
-                            .child(div().text_xs().text_color(pp.text_secondary).truncate().child(if hidden { format!("{k} · muted") } else if playing { format!("{k} · playing") } else { k.clone() })),
-                    )
-                    .child(self.category_chips(SharedString::from(format!("rule-{k}")), c, &pp, cx, move |cfg, c| {
-                        cfg.assign.insert(key.clone(), c);
-                    }))
-                    .child(Switch::new(SharedString::from(format!("hidden-{k}"))).small().checked(hidden).label("Hidden")
-                        .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                            this.change(|cfg| {
-                                if *on {
-                                    cfg.hidden_apps.insert(hide_key.clone());
-                                } else {
-                                    cfg.hidden_apps.remove(&hide_key);
-                                }
-                            });
-                            cx.notify();
-                        })))
+                let name = display_name(&k);
+                let (key, hide_key, forget_key) = (k.clone(), k.clone(), k.clone());
+                h_flex()
+                    .items_stretch()
+                    .min_h(px(64.))
+                    .rounded(px(20.))
+                    .bg(pp.panel)
                     .child(
                         div()
-                            .id(SharedString::from(format!("forget-{k}")))
-                            .size(px(28.))
-                            .rounded(px(6.))
                             .flex()
+                            .flex_none()
                             .items_center()
                             .justify_center()
-                            .when(has_rule, |el| {
-                                el.cursor_pointer().hover(|s| s.bg(pp.hover)).child(icon("icons/x.svg", pp.text_secondary)).on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        let k = forget_key.clone();
+                            .w(px(64.))
+                            .rounded_l(px(20.))
+                            .bg(pp.color(Tone::Group(c)))
+                            .text_color(pp.on)
+                            .text_size(px(24.))
+                            .font_bold()
+                            .when(hidden, |el| el.opacity(0.35))
+                            .child(name.chars().next().map(String::from).unwrap_or_default()),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(14.))
+                            .pl(px(14.))
+                            .pr(px(12.))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().truncate().font_semibold().child(name.clone()))
+                                    .child(div().truncate().text_size(px(14.)).text_color(pp.sub).child(if hidden {
+                                        format!("{k} · muted")
+                                    } else if playing {
+                                        format!("{k} · playing")
+                                    } else {
+                                        k.clone()
+                                    })),
+                            )
+                            .child(self.category_chips(SharedString::from(format!("rule-{k}")), c, &pp, cx, move |cfg, c| {
+                                cfg.assign.insert(key.clone(), c);
+                            }))
+                            .child(
+                                toggle(SharedString::from(format!("hidden-{k}")), "Hidden", hidden, &pp)
+                                    .ml(px(8.))
+                                    .text_size(px(14.))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         this.change(|cfg| {
-                                            cfg.assign.remove(&k);
+                                            if !cfg.hidden_apps.remove(&hide_key) {
+                                                cfg.hidden_apps.insert(hide_key.clone());
+                                            }
                                         });
                                         cx.notify();
-                                    },
-                                ))
-                            }),
+                                    })),
+                            )
+                            // (its place stays, or the rows would not line up)
+                            .child(div().flex_none().size(px(44.)).when(has_rule, |el| {
+                                let over = pp.hi;
+                                el.child(
+                                    press(SharedString::from(format!("forget-{k}")), &pp)
+                                        .aria_label(format!("Forget the group of {name}"))
+                                        .size(px(44.))
+                                        .rounded_full()
+                                        .hover(move |s| s.bg(over))
+                                        .child(icon("icons/x.svg", pp.sub, 16.))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.change(|cfg| {
+                                                cfg.assign.remove(&forget_key);
+                                            });
+                                            cx.notify();
+                                        })),
+                                )
+                            })),
                     )
-            }))
+            })))
     }
 
-    /// Game · Chat · Media · Aux as chips, the chosen one lit in its colour.
+    /// Game · Chat · Media · Aux, the chosen one in its colour.
     fn category_chips(
         &self,
         id: impl Into<SharedString>,
@@ -1043,172 +1014,336 @@ impl MixerWindow {
         set: impl Fn(&mut Config, Category) + Clone + 'static,
     ) -> impl IntoElement {
         let id: SharedString = id.into();
-        let pp = *p;
-        h_flex().gap_1().children(Category::ALL.into_iter().map(move |c| {
-            let on = c == current;
+        h_flex().flex_none().gap(px(4.)).children(Category::ALL.into_iter().map(|c| {
             let set = set.clone();
-            div()
-                .id(SharedString::from(format!("{id}-{}", c.name())))
-                .h(px(26.))
-                .px_2p5()
-                .rounded(px(13.))
-                .flex()
-                .items_center()
-                .text_xs()
-                .cursor_pointer()
-                .border_1()
-                .when(on, |el| el.bg(pp.category_soft(c)).border_color(pp.category(c)).text_color(pp.category(c)).font_semibold())
-                .when(!on, |el| el.border_color(pp.border).text_color(pp.text_secondary).hover(|s| s.bg(pp.hover)))
-                .child(c.name())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.change(|cfg| set(cfg, c));
-                    cx.notify();
-                }))
+            chip(
+                SharedString::from(format!("{id}-{}", c.name())),
+                c.name(),
+                c == current,
+                [p.color(Tone::Group(c)), p.on, p.hi],
+                36.,
+                p,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.change(|cfg| set(cfg, c));
+                cx.notify();
+            }))
         }))
     }
 
     // ------------------------------------------------------------ Headset
 
-    fn headset_page(&self, f: &Frame, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let (game, chat) = (p.category(Category::Game), p.category(Category::Chat));
-        let status = match (&f.headset, f.config.use_wheel) {
-            (Some(h), true) => format!("{} connected. Turn the ChatMix wheel to balance Game and Chat.", h.name),
-            (None, true) => "No compatible SteelSeries wheel detected. Use the ChatMix slider on the Mixer page with any headset.".into(),
-            (_, false) => "Use the ChatMix slider on the Mixer page with any headset or speakers.".into(),
+    fn headset_page(&self, f: &Frame, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let live = f.headset.as_ref().filter(|_| f.config.use_wheel);
+        let (status, help) = match (live, f.config.use_wheel) {
+            (Some(h), _) => (
+                format!("{} connected", h.name),
+                "Turn the ChatMix wheel on your headset to balance Game and Chat.",
+            ),
+            (None, true) => (
+                "No SteelSeries wheel found".into(),
+                "Drag here, or use the ChatMix slider on the Mixer page. It works with any headset or speakers.",
+            ),
+            (None, false) => (
+                "Wheel not in use".into(),
+                "Drag here, or use the ChatMix slider on the Mixer page. It works with any headset or speakers.",
+            ),
+        };
+        let percent = |v: f32| format!("{:.0}%", v * 100.);
+        let level = |name: &'static str, c: Category, text: String, under: &'static str, v: f32, place: usize| {
+            let color = p.color(Tone::Group(c));
+            card(p.tint(Tone::Group(c)))
+                .flex_1()
+                .child(
+                    v_flex()
+                        .pt(px(20.))
+                        .px(px(20.))
+                        .pb(px(12.))
+                        .child(div().text_size(px(20.)).font_bold().child(name))
+                        .child(div().pt(px(4.)).text_size(px(52.)).line_height(px(60.)).font_bold().whitespace_nowrap().text_color(color).child(text))
+                        .child(div().h(px(20.)).text_size(px(14.)).line_height(px(20.)).text_color(p.sub).child(under)),
+                )
+                .child(div().relative().flex_1().min_h(px(200.)).rounded_b(px(26.)).bg(p.well).child(
+                    // The colour is as tall as the well and only its lower part shows, so that it keeps the card's round corners.
+                    div().absolute().left_0().right_0().bottom_0().overflow_hidden().with_animation(
+                        ("grow", place),
+                        entrance(1.7, place),
+                        move |el, t| {
+                            let part = (v * t).clamp(0.001, 1.);
+                            el.h(relative(part)).child(
+                                div().absolute().left_0().right_0().bottom_0().h(relative(1. / part)).rounded_b(px(26.)).bg(color),
+                            )
+                        },
+                    ),
+                ))
+        };
+        let at = f.balance.position().clamp(-1., 1.);
+        let dial = panel(p)
+            .rounded(px(26.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(10.))
+            .p(px(24.))
+            .child(
+                div()
+                    .relative()
+                    .size(px(300.))
+                    .child({
+                        let look = div().absolute().top_0().left_0().size_full().child(dial(at, p)).child(
+                            v_flex()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full()
+                                .items_center()
+                                .justify_center()
+                                .child(div().text_size(px(26.)).line_height(px(32.)).font_bold().child("ChatMix"))
+                                .child(div().text_color(p.sub).child(if at.abs() < 0.005 {
+                                    "Balanced"
+                                } else if at > 0. {
+                                    "Toward Chat"
+                                } else {
+                                    "Toward Game"
+                                })),
+                        );
+                        if live.is_some() {
+                            look.into_any_element()
+                        } else {
+                            self.chatmix_pull(px(150.), look.into_any_element(), p).into_any_element()
+                        }
+                    }),
+            )
+            .child(div().max_w(px(340.)).text_center().line_height(relative(1.45)).text_color(p.sub).child(help));
+        let levels = h_flex()
+            .items_stretch()
+            .gap(px(12.))
+            .min_w_0()
+            .child(level("Game", Category::Game, percent(f.balance.game), "", f.balance.game, 0))
+            .child(level("Chat", Category::Chat, percent(f.balance.chat), "", f.balance.chat, 1))
+            .when_some(live, |el, h| {
+                let (text, under) = match h.battery {
+                    Some(b) => (format!("{b}%"), if h.charging { "Charging" } else { "" }),
+                    None => ("–".into(), "Headset off"),
+                };
+                el.child(level("Battery", Category::Aux, text, under, f32::from(h.battery.unwrap_or(0)) / 100., 2))
+            });
+        let wide = room(window) >= 792.;
+        let switch = |id: &'static str, name: &'static str, on: bool, set: fn(&mut Config, bool)| {
+            toggle(id, name, on, p).on_click(cx.listener(move |this, _, _, cx| {
+                this.change(|c| set(c, !on));
+                cx.notify();
+            }))
         };
         v_flex()
-            .gap_4()
-            .child(div().text_xl().font_semibold().child("Headset"))
-            .child(self.headset_card(f,p))
-            .child(div().text_sm().text_color(p.text_secondary).child(status))
+            .flex_1()
+            .gap(px(14.))
+            .child(heading("Headset").child(
+                h_flex().gap(px(8.)).text_color(p.sub).child(dot(if live.is_some() { p.ok() } else { p.track })).child(status),
+            ))
             .child(
-                h_flex()
-                    .gap_3()
-                    .child(tile(p).flex_1().p_4().flex().flex_col().gap_1().child(div().text_xs().font_semibold().text_color(game).child("GAME")).child(div().text_3xl().font_semibold().child(format!("{:.0}%", f.balance.game * 100.))))
-                    .child(tile(p).flex_1().p_4().flex().flex_col().gap_1().child(div().text_xs().font_semibold().text_color(chat).child("CHAT")).child(div().text_3xl().font_semibold().child(format!("{:.0}%", f.balance.chat * 100.))))
-                    .when(f.config.use_wheel && f.headset.is_some(), |el| el.child(
-                        tile(p).flex_1().p_4().flex().flex_col().gap_2().child(div().text_xs().font_semibold().text_color(p.text_secondary).child("BATTERY")).child(div().text_3xl().font_semibold().child(match f.headset.as_ref().and_then(|h| h.battery) {
-                            Some(b) => format!("{b}%"),
-                            None => "–".into(),
-                        })),
-                    )),
+                div()
+                    .flex()
+                    .flex_1()
+                    .when(!wide, |el| el.flex_col())
+                    .gap(px(12.))
+                    .child(dial.when(wide, |el| el.flex_basis(px(0.)).flex_grow(2.)))
+                    .child(levels.when(wide, |el| el.flex_basis(px(0.)).flex_grow(3.)).when(!wide, |el| el.min_h(px(320.)))),
             )
             .child(
-                tile(p)
-                    .p_4()
+                panel(p)
                     .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(Switch::new("use-wheel").checked(f.config.use_wheel).label("Use the SteelSeries ChatMix wheel").on_click(cx.listener(|this, on: &bool, _, cx| {
-                        let on = *on;
-                        this.change(|c| c.use_wheel = on);
-                        cx.notify();
-                    })))
-                    .child(Switch::new("wheel-media").checked(f.config.wheel_moves_media).label("Turning it toward Chat also lowers Media").on_click(cx.listener(|this, on: &bool, _, cx| {
-                        let on = *on;
-                        this.change(|c| c.wheel_moves_media = on);
-                        cx.notify();
-                    })))
-                    .child(Switch::new("wheel-aux").checked(f.config.wheel_moves_aux).label("Turning it toward Chat also lowers Aux").on_click(cx.listener(|this, on: &bool, _, cx| {
-                        let on = *on;
-                        this.change(|c| c.wheel_moves_aux = on);
-                        cx.notify();
-                    }))),
+                    .flex_wrap()
+                    .gap_x(px(44.))
+                    .gap_y(px(4.))
+                    .py(px(12.))
+                    .px(px(20.))
+                    .child(switch("use-wheel", "Use the SteelSeries ChatMix wheel", f.config.use_wheel, |c, on| c.use_wheel = on))
+                    .child(switch("wheel-media", "Toward Chat also lowers Media", f.config.wheel_moves_media, |c, on| {
+                        c.wheel_moves_media = on
+                    }))
+                    .child(switch("wheel-aux", "Toward Chat also lowers Aux", f.config.wheel_moves_aux, |c, on| c.wheel_moves_aux = on)),
             )
     }
 
     // ------------------------------------------------------------ Settings
 
-    fn settings_page(&self, f: &Frame, p: &Palette, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let start = f.config.start_with_windows;
-        let close_to_tray = f.config.close_to_tray;
+    fn settings_page(&self, f: &Frame, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let (tray, start, start_hidden) = (f.config.close_to_tray, f.config.start_with_windows, f.config.start_hidden);
+        let words = |name: &'static str, about: &'static str| {
+            v_flex().flex_1().min_w_0().child(div().font_semibold().child(name)).child(note(about, p))
+        };
+        let row = |name: &'static str, about: &'static str, control: AnyElement| {
+            h_flex().gap(px(16.)).min_h(px(66.)).py(px(8.)).child(words(name, about)).child(control)
+        };
         v_flex()
-            .gap_4()
-            .child(div().text_xl().font_semibold().child("Settings"))
+            .w_full()
+            .max_w(px(730.))
+            .gap(px(14.))
+            .child(heading("Settings"))
             .child(
-                tile(p)
-                    .p_4()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(v_flex().flex_1().child(div().text_sm().child("Theme")).child(div().text_xs().text_color(p.text_secondary).child("System follows Windows’ light or dark mode")))
-                    .child(self.theme_switch(f.config.theme, p, cx)),
-            )
-            .child(
-                tile(p)
-                    .p_4()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(v_flex().flex_1().child(div().text_sm().child("Close to tray")).child(div().text_xs().text_color(p.text_secondary).child("Keep rustymix running in the notification area when the window is closed.")))
-                    .child(Switch::new("close-to-tray").checked(close_to_tray).on_click(cx.listener(|this, on: &bool, _, cx| {
-                        let on = *on;
-                        this.change(|c| c.close_to_tray = on);
-                        cx.notify();
-                    }))),
-            )
-            .child(
-                tile(p)
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(Switch::new("start").checked(start).label("Start with Windows").on_click(cx.listener(|this, on: &bool, _, cx| {
-                        let on = *on;
-                        this.change(|c| c.start_with_windows = on);
-                        // the Run key, off this thread
-                        cx.background_executor()
-                            .spawn(async move {
-                                if let Err(e) = crate::platform::set_start_with_windows(on) {
-                                    log::warn!("start with Windows: {e}");
-                                }
-                            })
-                            .detach();
-                        cx.notify();
-                    })))
-                    .child(Switch::new("start-hidden").checked(f.config.start_hidden).disabled(!start).label("…in the notification area, without the window").on_click(cx.listener(|this, on: &bool, _, cx| {
-                        let on = *on;
-                        this.change(|c| c.start_hidden = on);
-                        cx.notify();
-                    }))),
-            )
-            .child(
-                tile(p)
-                    .p_4()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(v_flex().flex_1().child(div().text_sm().child("Quit rustymix")).child(div().text_xs().text_color(p.text_secondary).child("Every app gets its own volume back. Closing the window keeps rustymix running by the clock.")))
+                panel(p)
+                    .rounded(px(26.))
+                    .py(px(6.))
+                    .px(px(20.))
+                    .child(row(
+                        "Theme",
+                        match f.config.theme {
+                            ThemeChoice::System => "Follows Windows",
+                            ThemeChoice::Light => "Always light",
+                            ThemeChoice::Dark => "Always dark",
+                        },
+                        Segments {
+                            id: "theme",
+                            names: ThemeChoice::ALL.map(ThemeChoice::name),
+                            at: ThemeChoice::ALL.iter().position(|t| *t == f.config.theme).unwrap_or(0),
+                            width: 80.,
+                            back: p.hi,
+                            fill: p.ink,
+                            ink: p.bg,
+                        }
+                        .show(p, cx, |t, i, window, cx| t.set_theme(ThemeChoice::ALL[i], window, cx))
+                        .into_any_element(),
+                    ))
                     .child(
-                        div()
-                            .id("quit")
-                            .px_4()
-                            .h(px(32.))
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .text_sm()
-                            .cursor_pointer()
-                            .border_1()
-                            .border_color(p.border)
-                            .hover(|s| s.bg(p.hover))
-                            .child("Quit")
-                            .on_click(|_, _, cx| crate::shutdown(cx)),
+                        row(
+                            "Close to tray",
+                            "Keep RustyMix running in the notification area when the window is closed.",
+                            lone_toggle("close-to-tray", "Close to tray", tray, p)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.change(|c| c.close_to_tray = !tray);
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        )
+                        .border_t_1()
+                        .border_color(p.hi),
+                    )
+                    .child(
+                        row(
+                            "Start with Windows",
+                            "RustyMix is ready as soon as you sign in.",
+                            lone_toggle("start", "Start with Windows", start, p)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let on = !start;
+                                    this.change(|c| c.start_with_windows = on);
+                                    // the Run key, off this thread
+                                    cx.background_executor()
+                                        .spawn(async move {
+                                            if let Err(e) = crate::platform::set_start_with_windows(on) {
+                                                log::warn!("start with Windows: {e}");
+                                            }
+                                        })
+                                        .detach();
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        )
+                        .border_t_1()
+                        .border_color(p.hi),
+                    )
+                    .child(
+                        row(
+                            "Start hidden",
+                            "Start in the notification area, without the window.",
+                            lone_toggle("start-hidden", "Start hidden", start_hidden, p)
+                                .when(start, |el| {
+                                    el.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.change(|c| c.start_hidden = !start_hidden);
+                                        cx.notify();
+                                    }))
+                                })
+                                .when(!start, |el| el.tab_stop(false).cursor_default())
+                                .into_any_element(),
+                        )
+                        .border_t_1()
+                        .border_color(p.hi)
+                        .when(!start, |el| el.opacity(0.4)),
                     ),
             )
-            .child(self.uninstall_tile(f, p, cx))
+            .child(
+                panel(p)
+                    .rounded(px(26.))
+                    .py(px(6.))
+                    .px(px(20.))
+                    .child(row(
+                        "Quit RustyMix",
+                        "Every app gets its own volume back. Closing the window keeps RustyMix running by the clock.",
+                        button("quit", "Quit", p).on_click(|_, _, cx| crate::shutdown(cx)).into_any_element(),
+                    ))
+                    .child(
+                        row(
+                            "Uninstall RustyMix",
+                            "Take RustyMix and everything it has added to Windows off this PC.",
+                            if self.uninstalling {
+                                div().into_any_element()
+                            } else {
+                                button("uninstall", "Uninstall…", p)
+                                    .on_click(cx.listener(|t, _, _, cx| {
+                                        t.uninstalling = true;
+                                        t.scroll.scroll_to_bottom();
+                                        cx.notify()
+                                    }))
+                                    .into_any_element()
+                            },
+                        )
+                        .border_t_1()
+                        .border_color(p.hi),
+                    )
+                    .when(self.uninstalling, |el| el.child(self.uninstall_question(f, p, cx))),
+            )
     }
 }
 
-/// A thin bar: `track` with `fill` for `value` (0..=1) of its width.
-fn bar(track: Hsla, fill: Hsla, value: f32, height: Pixels) -> impl IntoElement {
-    div()
-        .w_full()
-        .h(height)
-        .rounded_full()
-        .bg(track)
-        .overflow_hidden()
-        .child(div().h_full().w(relative(value.clamp(0., 1.))).rounded_full().bg(fill))
+fn note_line(text: &'static str, p: &Palette) -> Div {
+    div().py(px(10.)).text_size(px(14.)).text_color(p.sub).child(text)
+}
+
+/// Where a list has nothing to show.
+fn nothing(text: impl Into<SharedString>, p: &Palette) -> Div {
+    div().py(px(40.)).flex().justify_center().text_center().text_color(p.sub).child(text.into())
+}
+
+/// The ChatMix wheel: 270° around, Game on the left, Chat on the right, `at` from -1 to 1.
+fn dial(at: f32, p: &Palette) -> impl IntoElement {
+    let (game, chat) = (p.color(Tone::Group(Category::Game)), p.color(Tone::Group(Category::Chat)));
+    let (hi, ink) = (p.hi, p.ink);
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let unit = f32::from(bounds.size.width) / 200.;
+            let center = bounds.center();
+            // (0° points up)
+            let around = |degrees: f32, radius: f32| {
+                let (sin, cos) = degrees.to_radians().sin_cos();
+                point(center.x + px(radius * unit * sin), center.y - px(radius * unit * cos))
+            };
+            let mut arc = |from: f32, to: f32, color: Hsla| {
+                let mut path = PathBuilder::stroke(px(20. * unit));
+                path.move_to(around(from, 80.));
+                path.arc_to(point(px(80. * unit), px(80. * unit)), px(0.), (to - from).abs() > 180., to > from, around(to, 80.));
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color)
+                }
+            };
+            arc(-135., 0., game.opacity(0.28));
+            arc(0., 135., chat.opacity(0.28));
+            if at.abs() > 0.005 {
+                arc(0., 135. * at, if at > 0. { chat } else { game });
+            }
+            let inner = px(58. * unit);
+            let disc = Bounds { origin: center - point(inner, inner), size: size(inner * 2., inner * 2.) };
+            window.paint_quad(fill(disc, hi).corner_radii(inner));
+            let mut needle = PathBuilder::stroke(px(7. * unit));
+            needle.move_to(around(135. * at, 91.));
+            needle.line_to(around(135. * at, 69.));
+            if let Ok(path) = needle.build() {
+                window.paint_path(path, ink)
+            }
+        },
+    )
+    .size_full()
 }
 
 #[cfg(test)]

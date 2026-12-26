@@ -1,9 +1,9 @@
-//! How rustymix looks: rustyfiles' palette and its accent on a solid window, so the mixer reads as a part of the file
-//! manager. The palette, the accent shades and the reading of rustyfiles' `settings.toml` are taken from HyperTask (gelenmedya/hypertask, MIT, `src/look/`), which copies them from rustyfiles itself: an add-on is a program of
-//! its own and can't link rustyfiles' crates. Keep them in step when rustyfiles changes its palette.
+//! How RustyMix looks: a solid dark or light window on which every playback group, the microphone and the output have a colour of
+//! their own, the same on every page.
 //!
-//! Light or dark is rustymix's own choice (System, Light, Dark: `model::ThemeChoice`); the accent is the one rustyfiles
-//! wears (the colour chosen in its Settings, else Windows' accent).
+//! Light or dark is RustyMix's own choice (System, Light, Dark: `model::ThemeChoice`). The ring around what the keyboard is on
+//! wears rustyfiles' accent (the colour chosen in its Settings, else Windows' accent). The accent shades and the reading of
+//! rustyfiles' `settings.toml` are taken from HyperTask (gelenmedya/hypertask, MIT, `src/look/`).
 
 use std::path::PathBuf;
 
@@ -97,115 +97,115 @@ pub fn parse_hex(text: &str) -> Option<u32> {
 
 // ---------------------------------------------------------------- the palette
 
-/// rustyfiles' palette (`crates/rf-app/src/theme.rs`, `Palette::light` and `dark`), the keys rustymix draws with.
+/// What a colour stands for: a playback group, or one of the two devices RustyMix processes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Group(Category),
+    /// The microphone, "Input" in the window.
+    Mic,
+    /// The headset or speakers, "Output" in the window.
+    Out,
+}
+
+/// The colours RustyMix draws with. A tone has a strong colour, for its number and its fader, and a tint, for the card they
+/// stand on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub dark: bool,
-    pub window_bg: Hsla,
-    pub titlebar_bg: Hsla,
-    pub sidebar_bg: Hsla,
-    pub content_bg: Hsla,
-    pub card_bg: Hsla,
-    pub tile_bg: Hsla,
-    pub tile_hover: Hsla,
-    pub border: Hsla,
-    pub divider: Hsla,
-    pub text: Hsla,
-    pub text_secondary: Hsla,
-    pub text_tertiary: Hsla,
+    pub bg: Hsla,
+    /// Text, and whatever is selected or switched on.
+    pub ink: Hsla,
+    pub sub: Hsla,
+    pub panel: Hsla,
+    /// Menus, and an app being dragged: they float over the rest.
+    pub pop: Hsla,
+    /// A button on any surface, and a line between two rows.
+    pub hi: Hsla,
+    /// The empty part of a slider, a switch that is off.
+    pub track: Hsla,
+    /// The sunken part of a card, behind a fader or a graph.
+    pub well: Hsla,
+    /// Text on a strong colour.
+    pub on: Hsla,
+    /// rustyfiles' or Windows' accent: the ring around what the keyboard is on, and selected text.
     pub accent: Hsla,
-    pub accent_text: Hsla,
-    pub hover: Hsla,
-    pub pressed: Hsla,
-    pub selection: Hsla,
-    pub tab_active: Hsla,
     pub danger: Hsla,
 }
 
 impl Palette {
     pub fn light(accent: Option<&AccentShades>) -> Self {
-        let accent = accent.map(|a| a.dark1()).unwrap_or(0x005FB8);
         Self {
             dark: false,
-            window_bg: hex(0xF3F3F3),
-            titlebar_bg: hex(0xEBEBEB),
-            sidebar_bg: hex(0xFFFFFF),
-            content_bg: hex(0xFFFFFF),
-            card_bg: hex(0xF9F9F9),
-            tile_bg: hexa(0xFFFFFF, 0.70),
-            tile_hover: hexa(0xF9F9F9, 0.50),
-            border: hexa(0x000000, 0.07),
-            divider: hexa(0x000000, 0.07),
-            text: hexa(0x000000, 0.90),
-            text_secondary: hexa(0x000000, 0.62),
-            text_tertiary: hexa(0x000000, 0.45),
-            accent: hex(accent),
-            accent_text: hex(0xFFFFFF),
-            hover: hexa(0x000000, 0.04),
-            pressed: hexa(0x000000, 0.07),
-            selection: hexa(0x000000, 0.06),
-            tab_active: hexa(0xFFFFFF, 0.70),
-            danger: hex(0xC42B1C),
+            bg: hex(0xF3F1F7),
+            ink: hex(0x17141F),
+            sub: hex(0x57526A),
+            panel: hex(0xFFFFFF),
+            pop: hex(0xFFFFFF),
+            hi: hexa(0x17141F, 0.09),
+            track: hexa(0x17141F, 0.16),
+            well: hexa(0x17141F, 0.07),
+            on: hex(0xFFFFFF),
+            accent: hex(accent.map(|a| a.dark1()).unwrap_or(0x005FB8)),
+            danger: hex(0xB3203A),
         }
     }
 
     pub fn dark(accent: Option<&AccentShades>) -> Self {
-        let accent = accent.map(|a| a.light2()).unwrap_or(0x60CDFF);
         Self {
             dark: true,
-            window_bg: hex(0x202020),
-            titlebar_bg: hex(0x1C1C1C),
-            sidebar_bg: hex(0x000000),
-            content_bg: hex(0x141414),
-            card_bg: hex(0x2C2C2C),
-            tile_bg: hexa(0xFFFFFF, 0.0512),
-            tile_hover: hexa(0xFFFFFF, 0.0837),
-            border: hexa(0xFFFFFF, 0.08),
-            divider: hexa(0xFFFFFF, 0.07),
-            text: hexa(0xFFFFFF, 0.94),
-            text_secondary: hexa(0xFFFFFF, 0.70),
-            text_tertiary: hexa(0xFFFFFF, 0.46),
-            accent: hex(accent),
-            // Fluent: text on a light accent fill is dark
-            accent_text: hexa(0x000000, 0.90),
-            hover: hexa(0xFFFFFF, 0.06),
-            pressed: hexa(0xFFFFFF, 0.10),
-            selection: hexa(0xFFFFFF, 0.085),
-            tab_active: hexa(0xFFFFFF, 0.06),
-            danger: hex(0xFF99A4),
+            bg: hex(0x141219),
+            ink: hex(0xFFFFFF),
+            sub: hex(0xBCB8C8),
+            panel: hex(0x1F1C27),
+            pop: hex(0x2F2B3A),
+            hi: hexa(0xFFFFFF, 0.13),
+            track: hexa(0xFFFFFF, 0.17),
+            well: hexa(0x000000, 0.24),
+            on: hex(0x141219),
+            accent: hex(accent.map(|a| a.light2()).unwrap_or(0x60CDFF)),
+            danger: hex(0xFF8B97),
         }
     }
 
-    /// A category's own colour, brighter on dark and deeper on light, so each reads at 4.5:1 or more on its tile.
-    pub fn category(&self, c: Category) -> Hsla {
-        let (dark, light) = match c {
-            Category::Game => (0xFF9F5A, 0xB4470F),
-            Category::Chat => (0x60CDFF, 0x0B6AA2),
-            Category::Media => (0xC9A2FF, 0x6D3FD0),
-            Category::Aux => (0x7FE0A0, 0x1E7A3E),
+    /// The strong colour of a tone, brighter on dark and deeper on light, so its text reads at 4.5:1 or more on its tint.
+    pub fn color(&self, t: Tone) -> Hsla {
+        let (dark, light) = match t {
+            Tone::Group(Category::Game) => (0xFF8159, 0xC4431A),
+            Tone::Group(Category::Chat) => (0x5FB0FF, 0x1763BD),
+            Tone::Group(Category::Media) => (0xB596FF, 0x6D3FD0),
+            Tone::Group(Category::Aux) => (0x52D39A, 0x0A7650),
+            Tone::Mic => (0xFF7FB0, 0xBF2A67),
+            Tone::Out => (0x3FDDE6, 0x006A74),
         };
         hex(if self.dark { dark } else { light })
     }
 
-    /// A category's colour as a soft fill (its icon's square, a muted button).
-    pub fn category_soft(&self, c: Category) -> Hsla {
-        Hsla { a: if self.dark { 0.15 } else { 0.12 }, ..self.category(c) }
+    pub fn tint(&self, t: Tone) -> Hsla {
+        let (dark, light) = match t {
+            Tone::Group(Category::Game) => (0x40201A, 0xFFE0D5),
+            Tone::Group(Category::Chat) => (0x152C49, 0xD8E9FC),
+            Tone::Group(Category::Media) => (0x2D214C, 0xE7DEFC),
+            Tone::Group(Category::Aux) => (0x13372A, 0xD3F1E3),
+            Tone::Mic => (0x451A30, 0xFDDBE8),
+            Tone::Out => (0x0E353A, 0xCBF1F4),
+        };
+        hex(if self.dark { dark } else { light })
     }
 
-    /// The empty part of a slider or meter.
-    pub fn track(&self) -> Hsla {
-        Hsla { a: if self.dark { 0.14 } else { 0.12 }, ..self.text }
+    /// The tint while an app is held over the card.
+    pub fn lit(&self, t: Tone) -> Hsla {
+        self.tint(t).blend(self.color(t).opacity(0.2))
     }
 
-    /// The bright line along the top edge of a tile (rustyfiles' rim light).
-    pub fn rim(&self) -> Hsla {
-        if self.dark { hexa(0xFFFFFF, 0.10) } else { hexa(0xFFFFFF, 0.85) }
-    }
-
-    /// Battery and "connected" green.
+    /// Connected and working.
     pub fn ok(&self) -> Hsla {
-        hex(if self.dark { 0x6CCB8A } else { 0x0F7B0F })
+        self.color(Tone::Group(Category::Aux))
     }
+}
+
+/// The one button that cannot be undone, the same in both themes, with white text.
+pub fn warning() -> Hsla {
+    hex(0xD6304A)
 }
 
 // ---------------------------------------------------------------- what rustyfiles says
@@ -268,7 +268,7 @@ pub fn is_dark(appearance: WindowAppearance) -> bool {
     matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark)
 }
 
-/// The palette for `dark`: rustyfiles' own with its accent.
+/// The palette for `dark`, with the accent.
 pub fn resolve(s: &Sources, dark: bool) -> Palette {
     let own = s.accent.map(from_color);
     let accent = own.as_ref().or(s.windows_accent.as_ref());
@@ -282,43 +282,48 @@ pub fn apply(p: &Palette, window: &mut Window, cx: &mut App) {
     Theme::change(if p.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     Theme::update(cx, |t| {
         let c = &mut t.colors;
-        c.background = p.window_bg;
-        c.foreground = p.text;
-        c.muted = p.tile_bg;
-        c.muted_foreground = p.text_secondary;
-        c.border = p.border;
-        c.input = p.border;
+        c.background = p.bg;
+        c.foreground = p.ink;
+        c.muted = p.hi;
+        c.muted_foreground = p.sub;
+        c.border = p.hi;
+        c.input = p.hi;
         c.ring = p.accent;
-        c.primary = p.accent;
-        c.primary_foreground = p.accent_text;
+        c.caret = p.ink;
+        c.primary = p.ink;
+        c.primary_foreground = p.bg;
         c.danger = p.danger;
-        c.secondary = p.tile_bg;
-        c.secondary_hover = p.tile_hover;
-        c.accent = p.hover;
-        c.accent_foreground = p.text;
-        c.list_hover = p.hover;
-        c.list_active = p.selection;
-        c.selection = p.selection;
-        c.title_bar = p.titlebar_bg;
-        c.title_bar_border = p.divider;
-        c.sidebar = p.sidebar_bg;
-        // menus and tooltips float over other content: opaque, or their text sits on whatever is behind
-        c.popover = Hsla { a: 1.0, ..p.card_bg };
-        if let Some(font) = ui_font() {
-            t.font_family = font.into();
-        }
+        c.secondary = p.panel;
+        c.secondary_hover = p.hi;
+        c.accent = p.hi;
+        c.accent_foreground = p.ink;
+        c.list_hover = p.hi;
+        c.list_active = p.hi;
+        c.selection = p.accent.opacity(0.35);
+        c.title_bar = p.bg;
+        c.title_bar_border = p.bg;
+        c.sidebar = p.bg;
+        c.popover = p.pop;
+        t.font_family = FONT.into();
         t.font_size = gpui_kit::px(16.0);
     });
     window.set_rem_size(gpui_kit::px(16.0));
 }
 
-/// Windows 11's Segoe UI Variable where it is installed, as rustyfiles writes by default.
-fn ui_font() -> Option<&'static str> {
-    static SEGOE_VARIABLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        let windir = std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into());
-        std::path::Path::new(&windir).join(r"Fonts\SegUIVar.ttf").exists()
-    });
-    SEGOE_VARIABLE.then_some("Segoe UI Variable Text")
+/// Figtree (SIL Open Font License, `assets/fonts/OFL.txt`), carried in the program so that it looks the same on every PC.
+pub const FONT: &str = "Figtree";
+
+/// Once, before the first window.
+pub fn load_font(cx: &App) {
+    let weights: [&[u8]; 3] = [
+        include_bytes!("../assets/fonts/Figtree_400Regular.ttf"),
+        include_bytes!("../assets/fonts/Figtree_600SemiBold.ttf"),
+        include_bytes!("../assets/fonts/Figtree_700Bold.ttf"),
+    ];
+    // (without it the system's own font takes over)
+    if let Err(e) = cx.text_system().add_fonts(weights.map(Into::into).to_vec()) {
+        log::warn!("the font did not load: {e:#}");
+    }
 }
 
 #[cfg(test)]
@@ -370,18 +375,60 @@ mod tests {
     fn the_window_and_floating_cards_are_solid_and_follow_the_theme() {
         for dark in [true, false] {
             let p = resolve(&Sources::default(), dark);
-            for c in [p.window_bg, p.titlebar_bg, p.sidebar_bg, p.content_bg, p.card_bg] {
+            for c in [p.bg, p.panel, p.pop].into_iter().chain(TONES.map(|t| p.tint(t))) {
                 assert_eq!(c.a, 1.0);
                 assert_eq!(c.l < 0.5, dark);
             }
         }
     }
 
+    const TONES: [Tone; 6] = [
+        Tone::Group(Category::Game),
+        Tone::Group(Category::Chat),
+        Tone::Group(Category::Media),
+        Tone::Group(Category::Aux),
+        Tone::Mic,
+        Tone::Out,
+    ];
+
+    /// WCAG's contrast between two solid colours.
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let light = |c: Hsla| {
+            let c = c.to_rgb();
+            let part = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b)
+        };
+        let (a, b) = (light(a), light(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
     #[test]
-    fn category_colours_differ_by_theme() {
+    fn text_reads_on_every_surface_in_both_themes() {
+        for dark in [true, false] {
+            let p = resolve(&Sources::default(), dark);
+            for back in [p.bg, p.panel, p.pop].into_iter().chain(TONES.map(|t| p.tint(t))) {
+                for text in [p.ink, p.sub] {
+                    assert!(contrast(text, back) >= 4.5, "dark {dark}: {text:?} on {back:?}");
+                }
+                assert!(contrast(p.ink, back.blend(p.hi)) >= 4.5);
+            }
+            assert!(contrast(p.danger, p.bg) >= 4.5 && contrast(p.danger, p.panel) >= 4.5);
+            for t in TONES {
+                assert!(contrast(p.color(t), p.tint(t)) >= 4., "dark {dark}: {t:?} on its card");
+                assert!(contrast(p.on, p.color(t)) >= 4.5, "dark {dark}: text on {t:?}");
+            }
+        }
+        assert!(contrast(hex(0xFFFFFF), warning()) >= 4.5);
+    }
+
+    #[test]
+    fn the_colours_tell_the_parts_apart_and_differ_by_theme() {
         let (d, l) = (Palette::dark(None), Palette::light(None));
-        for c in Category::ALL {
-            assert_ne!(d.category(c), l.category(c));
+        for (i, a) in TONES.into_iter().enumerate() {
+            assert_ne!(d.color(a), l.color(a));
+            for b in &TONES[i + 1..] {
+                assert!(d.color(a) != d.color(*b) && l.color(a) != l.color(*b));
+            }
         }
     }
 }

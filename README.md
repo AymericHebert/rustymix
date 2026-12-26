@@ -44,8 +44,8 @@ The channel strips preview adds these controls to version 0.3.0.
 | Task | Where to find it |
 | --- | --- |
 | Select an output | Click the device in Game, Chat, Media or Aux. |
-| Tune your headset | Open **Equalizer → Output** and click **Set up output EQ** once. Then move a band. |
-| Find headphone EQ | Open **Profiles → Online → Load AutoEq index**. |
+| Tune your headset | Open **Equalizer → Output** and click **Set up output EQ** once. Then drag a bar in the graph up or down. |
+| Find headphone EQ | Open **Profiles → Online**, search for your headphones and click **Download**, then **Apply to Output**. |
 | Clean up the mic | Open **Microphone** and click **Set up the microphone** once. |
 | Group apps | In **Mixer**, drag an app into **Game**, **Chat**, **Media** or **Aux**. |
 | Adjust volume | Use a group slider to adjust several apps together. Each app keeps its own relative level. |
@@ -61,7 +61,7 @@ Enable **Headset → Use the SteelSeries ChatMix wheel** for an Arctis 7+, 7P+, 
 
 ### Settings and background audio
 
-- Choose **System**, **Light** or **Dark**. RustyMix follows the rustyfiles accent when available.
+- Choose **System**, **Light** or **Dark**. The mark around what the keyboard is on follows the rustyfiles accent when available, otherwise Windows’ own.
 - **Close to tray** keeps the mix active after you close the window. Use **Quit** to restore each app’s own volume, including hidden apps.
 - Settings and app assignments are saved in `%APPDATA%\rustymix\config.json`.
 
@@ -104,4 +104,4 @@ The executable is written to `target\release\rustymix.exe`. See the [release gui
 
 ## License and credits
 
-Released under the [MIT license](LICENSE). The audio engine and its setup are adapted from [rustyeq](https://github.com/gelenmedya/rustyeq) by Özer Güzel. The window styling uses code from [HyperTask](https://github.com/gelenmedya/hypertask) and [rustyfiles](https://github.com/gelenmedya/rustyfiles). The SteelSeries receiver protocol is documented by [HeadsetControl](https://github.com/Sapd/HeadsetControl).
+Released under the [MIT license](LICENSE). The audio engine and its setup are adapted from [rustyeq](https://github.com/gelenmedya/rustyeq) by Özer Güzel. The window styling uses code from [HyperTask](https://github.com/gelenmedya/hypertask) and [rustyfiles](https://github.com/gelenmedya/rustyfiles). The letters are [Figtree](https://github.com/erikdkennedy/figtree), under the [SIL Open Font License](assets/fonts/OFL.txt). The SteelSeries receiver protocol is documented by [HeadsetControl](https://github.com/Sapd/HeadsetControl).

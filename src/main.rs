@@ -106,6 +106,7 @@ fn main() {
 
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
+        look::load_font(cx);
         cx.set_global(Rustymix { shared: shared.clone(), window: None, quitting: false });
 
         #[cfg(windows)]
@@ -277,20 +278,50 @@ pub fn shutdown(cx: &mut App) {
     .detach();
 }
 
-/// Away from Windows there is no audio engine: made-up apps and, with `RUSTYMIX_DEMO_WHEEL`, a pretend headset, so the
-/// window can be tried.
+/// Away from Windows there is no audio engine: made-up apps and devices and, with `RUSTYMIX_DEMO_WHEEL`, a pretend headset, so
+/// the window can be tried. `RUSTYMIX_DEMO_ENGINE` pretends that the EQ and the microphone are set up.
 #[cfg(not(windows))]
 mod demo {
-    use crate::shared::{Headset, LiveApp, Shared};
+    use crate::shared::{Headset, Health, LiveApp, MicChange, Shared};
+    use crate::studio::Device;
 
     pub fn spawn(shared: Shared) {
         std::thread::spawn(move || {
             let apps = ["cs2.exe", "steam.exe", "discord.exe", "spotify.exe", "firefox.exe", "obs64.exe", crate::model::SYSTEM_SOUNDS];
             let wheel = std::env::var_os("RUSTYMIX_DEMO_WHEEL").is_some();
+            let engine = std::env::var_os("RUSTYMIX_DEMO_ENGINE").is_some();
+            let devices = [("phones", "Headset (Arctis 7+)"), ("speakers", "Speakers (Realtek(R) Audio)"), ("mic", "Microphone (Arctis 7+)")];
+            let devices = devices.map(|(id, name)| Device {
+                id: id.into(),
+                name: name.into(),
+                input: id == "mic",
+                default: id != "speakers",
+                ..Default::default()
+            });
+            {
+                let mut s = shared.lock();
+                s.devices = devices.to_vec();
+                s.config.studio.strips[crate::studio::MIC].source = "mic".into();
+                s.hardware = Some(("mic".into(), 0.85, false, 0.));
+                if engine {
+                    s.config.studio.headset.output = "phones".into();
+                    let status = rustymix_sound::place::Status { rate: 48000, ..Default::default() };
+                    s.engine = [Health::Working(status.clone()), Health::Working(status)];
+                }
+            }
             let mut t = 0.0f32;
             loop {
                 {
                     let mut s = shared.lock();
+                    let change = s.mic_request.take();
+                    if let Some(mic) = &mut s.hardware {
+                        match change {
+                            Some((_, MicChange::Level(v))) => mic.1 = v,
+                            Some((_, MicChange::Mute(on))) => mic.2 = on,
+                            None => {}
+                        }
+                        mic.3 = if mic.2 { 0. } else { (0.3 * (t * 2.3).sin() * (t * 7.1).sin()).abs() };
+                    }
                     if s.restore_and_stop {
                         s.stopped = true;
                         return;
