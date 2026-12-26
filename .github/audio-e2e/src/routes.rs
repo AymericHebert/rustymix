@@ -5,13 +5,22 @@ use crate::*;
 pub fn whereabouts(file: &str) -> Result<()> {
     unsafe {
         let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let stream = open(&all.GetDefaultAudioEndpoint(eRender, eConsole)?, false)?;
-        stream.Start()?;
-        for _ in 0..600 {
-            let at = [eConsole, eMultimedia, eCommunications]
-                .map(|role| all.GetDefaultAudioEndpoint(eRender, role).and_then(|d| d.GetId()).map(|id| id.to_string().unwrap()));
-            let at: Vec<_> = at.into_iter().map(|a| a.unwrap_or_else(|e| e.to_string())).collect();
-            std::fs::write(file, at.join("\n")).unwrap();
+        let at = |role| all.GetDefaultAudioEndpoint(eRender, role).and_then(|d| d.GetId()).map(|id| id.to_string().unwrap());
+        let start = || {
+            let stream = open(&all.GetDefaultAudioEndpoint(eRender, eConsole)?, false)?;
+            stream.Start()?;
+            Ok::<_, Error>(stream)
+        };
+        let mut stream = None;
+        for i in 0..900 {
+            if stream.is_none() {
+                match start() {
+                    Ok(s) => stream = Some(s),
+                    Err(e) => println!("     {file}: no sound on {:?} at try {i}: {:?}", at(eConsole), e.code()),
+                }
+            }
+            let ends = [eConsole, eMultimedia, eCommunications].map(|r| at(r).unwrap_or_else(|e| e.to_string()));
+            std::fs::write(file, ends.join("\n")).unwrap();
             sleep(100);
         }
     }
@@ -115,6 +124,14 @@ pub fn run(mixer: &str) -> Result<()> {
     let all = ["open.exe", "shut.exe", "one/twin.exe", "two/twin.exe"];
     let mut kids: Vec<_> = all.iter().map(|n| room.app(n)).collect();
     room.check("before", &all, 0);
+
+    for i in [3, 1] {
+        kids.remove(i).kill();
+    }
+    sleep(1500);
+    kids.insert(1, room.app(all[1]));
+    kids.insert(3, room.app(all[3]));
+    room.check("closed and opened without RustyMix", &all, 0);
 
     for round in ["first", "second"] {
         println!("# {round} time");
