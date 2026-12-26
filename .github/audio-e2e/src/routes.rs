@@ -5,7 +5,8 @@ use crate::*;
 pub fn whereabouts(file: &str) -> Result<()> {
     unsafe {
         let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let at = |role| all.GetDefaultAudioEndpoint(eRender, role).and_then(|d| d.GetId()).map(|id| id.to_string().unwrap());
+        let end = |flow, role| all.GetDefaultAudioEndpoint(flow, role).and_then(|d| d.GetId()).map(|id| id.to_string().unwrap());
+        let at = |role| end(eRender, role);
         let start = || {
             let stream = open(&all.GetDefaultAudioEndpoint(eRender, eConsole)?, false)?;
             stream.Start()?;
@@ -21,6 +22,7 @@ pub fn whereabouts(file: &str) -> Result<()> {
             }
             let ends = [eConsole, eMultimedia, eCommunications].map(|r| at(r).unwrap_or_else(|e| e.to_string()));
             std::fs::write(file, ends.join("\n")).unwrap();
+            std::fs::write(format!("{file}.mic"), end(eCapture, eConsole).unwrap_or_default()).unwrap();
             sleep(100);
         }
     }
@@ -52,12 +54,36 @@ fn choose(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// What choosing a device for one program in Windows' Volume mixer does.
+fn choose_for(pid: u32, flow: EDataFlow, id: &str) -> Result<()> {
+    use windows::Win32::System::WinRT::RoGetActivationFactory;
+    #[interface("ab3d4648-e242-459f-b02f-541c70306324")]
+    unsafe trait IAudioPolicyConfig: IUnknown {}
+    type Set = unsafe extern "system" fn(*mut std::ffi::c_void, u32, EDataFlow, ERole, *mut std::ffi::c_void) -> HRESULT;
+    let kind = if flow == eRender { "e6327cad-dcec-4949-ae8a-991e976a79d2" } else { "2eef81be-33fa-4800-9670-1cd474972c3f" };
+    let id = HSTRING::from(format!(r"\\?\SWD#MMDEVAPI#{id}#{{{kind}}}"));
+    unsafe {
+        let policy: IAudioPolicyConfig = RoGetActivationFactory(&HSTRING::from("Windows.Media.Internal.AudioPolicyConfig"))?;
+        let this = policy.as_raw();
+        // (after the 6 every WinRT class has, and 19 others)
+        let set: Set = std::mem::transmute(*(*(this as *const *const usize)).add(25));
+        for role in [eConsole, eMultimedia] {
+            set(this, pid, flow, role, std::mem::transmute_copy(&id)).ok()?;
+        }
+    }
+    Ok(())
+}
+
+/// Apps with a device of their own chosen in Windows, in a group that RustyMix sends nowhere.
+const MINE: [&str; 2] = ["discord.exe", "slack.exe"];
+
 struct Room {
     dir: PathBuf,
     mixer: PathBuf,
     /// Windows' output at the start, and the other one.
     ends: [String; 2],
     failed: usize,
+    mic: String,
 }
 impl Room {
     fn app(&self, name: &str) -> Kid {
@@ -76,8 +102,18 @@ impl Room {
         sleep(500);
         for app in apps {
             let text = std::fs::read_to_string(self.dir.join(app).with_extension("txt")).unwrap_or_default();
-            let ok = text.lines().count() == 3 && text.lines().all(|l| l == self.ends[end]);
+            // (Windows' Volume mixer leaves the third, for calls, alone)
+            let count = if MINE.contains(app) { 2 } else { 3 };
+            let ok = text.lines().count() == 3 && text.lines().take(count).all(|l| l == self.ends[end]);
             println!("{} {what}: {app}{}", if ok { "ok  " } else { "FAIL" }, if ok { String::new() } else { format!(" is on {text:?}") });
+            self.failed += !ok as usize;
+        }
+    }
+    fn check_mics(&mut self) {
+        for app in MINE {
+            let mic = std::fs::read_to_string(self.dir.join(app).with_extension("txt.mic")).unwrap_or_default();
+            let ok = mic == self.mic;
+            println!("{} their own microphone: {app}{}", if ok { "ok  " } else { "FAIL" }, if ok { String::new() } else { format!(" has {mic:?}") });
             self.failed += !ok as usize;
         }
     }
@@ -118,7 +154,7 @@ pub fn run(mixer: &str) -> Result<()> {
     let mut ends = list.into_iter().filter(|d| !d.1.contains("16ch")).map(|d| d.0);
     let ends = [ends.next().expect("an output"), ends.next().expect("two outputs")];
     let [a, b] = ends.clone();
-    let mut room = Room { dir, mixer: Path::new(mixer).canonicalize().unwrap(), ends, failed: 0 };
+    let mut room = Room { dir, mixer: Path::new(mixer).canonicalize().unwrap(), ends, failed: 0, mic: String::new() };
     choose(&a)?;
 
     // (two programs of the same name, as an app and its updater's older copy)
@@ -134,6 +170,20 @@ pub fn run(mixer: &str) -> Result<()> {
     kids.insert(3, room.app(all[3]));
     room.check("closed and opened without RustyMix", &all, 0);
 
+    let mics = devices(eCapture)?.into_iter().filter(|d| d.1.contains("VB-Audio")).map(|d| d.0);
+    let usual = std::fs::read_to_string(room.dir.join("open.txt.mic")).unwrap();
+    let mic = mics.into_iter().find(|m| *m != usual).expect("two microphones");
+    let mut mine: Vec<_> = MINE.iter().map(|n| room.app(n)).collect();
+    for kid in &mine {
+        choose_for(kid.0.id(), eRender, &a)?;
+        choose_for(kid.0.id(), eCapture, &mic)?;
+    }
+    room.mic = mic;
+    choose(&b)?;
+    room.check("their own output, whatever is chosen in Windows", &MINE, 0);
+    room.check_mics();
+    choose(&a)?;
+
     for round in ["first", "second"] {
         println!("# {round} time");
         let mixer = room.start((round == "first").then_some(&b));
@@ -141,14 +191,18 @@ pub fn run(mixer: &str) -> Result<()> {
         for i in [3, 1] {
             kids.remove(i).kill();
         }
+        mine.pop().unwrap().kill();
         sleep(1500);
         room.close(mixer);
+        mine.push(room.app(MINE[1]));
         room.check("RustyMix has quit", &["open.exe", "one/twin.exe"], 0);
         kids.insert(1, room.app(all[1]));
         kids.insert(3, room.app(all[3]));
         room.check("closed before that, opened after", &["shut.exe", "two/twin.exe"], 0);
         choose(&b)?;
         room.check("the other output chosen in Windows", &all, 1);
+        room.check("their own output still", &MINE, 0);
+        room.check_mics();
         choose(&a)?;
         room.check("and back", &all, 0);
     }
@@ -176,7 +230,7 @@ pub fn run(mixer: &str) -> Result<()> {
     kids.extend(all.iter().map(|n| room.app(n)));
     room.check("RustyMix has quit", &all, 0);
 
-    kids.into_iter().for_each(Kid::kill);
+    kids.into_iter().chain(mine).for_each(Kid::kill);
     println!("{}", std::fs::read_to_string(room.dir.join("log.txt")).unwrap_or_default());
     if room.failed > 0 {
         println!("FAILED: {}", room.failed);

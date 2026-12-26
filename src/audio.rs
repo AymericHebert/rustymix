@@ -15,7 +15,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 
-use windows::Win32::Foundation::{HANDLE, PROPERTYKEY, S_OK};
+use windows::Win32::Foundation::{PROPERTYKEY, S_OK};
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
     AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE_ACTIVE, IAudioSessionControl, IAudioSessionControl2,
@@ -23,7 +23,7 @@ use windows::Win32::Media::Audio::{
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    OpenProcess, PROCESS_NAME_NATIVE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::core::{GUID, Interface, Owned, PWSTR};
 
@@ -105,7 +105,7 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
             }
             if let Some(r) = &mut router {
                 let open = sessions.values().filter(|s| s.pid != 0 && program_name(s.pid).as_ref() == Some(&s.key));
-                r.give_back(open.map(|s| (s.pid, s.key.clone())));
+                r.give_back(&open.map(|s| (s.pid, s.key.clone())).collect::<Vec<_>>());
             }
             for s in sessions.values_mut() {
                 // (one that was never seen before has been left alone)
@@ -359,8 +359,8 @@ unsafe fn take_string(p: PWSTR) -> String {
     s
 }
 
-/// A process and the path of its program.
-fn program(pid: u32) -> Option<(Owned<HANDLE>, String)> {
+/// The path of a process's program, or as Windows itself writes it (`native`): with the disk's device and not its letter.
+fn program(pid: u32, native: bool) -> Option<String> {
     if pid == 0 {
         return None;
     }
@@ -368,8 +368,9 @@ fn program(pid: u32) -> Option<(Owned<HANDLE>, String)> {
         let process = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
-        QueryFullProcessImageNameW(*process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).ok()?;
-        Some((process, String::from_utf16_lossy(&buf[..len as usize])))
+        let form = if native { PROCESS_NAME_NATIVE } else { PROCESS_NAME_WIN32 };
+        QueryFullProcessImageNameW(*process, form, PWSTR(buf.as_mut_ptr()), &mut len).ok()?;
+        Some(String::from_utf16_lossy(&buf[..len as usize]))
     }
 }
 
@@ -379,7 +380,7 @@ fn file_name(path: &str) -> AppKey {
 }
 
 fn program_name(pid: u32) -> Option<AppKey> {
-    Some(file_name(&program(pid)?.1)).filter(|name| !name.is_empty())
+    Some(file_name(&program(pid, false)?)).filter(|name| !name.is_empty())
 }
 
 // Mirrors PKEY_RustyMixRole in RustyMixMic.inx. Never select a microphone
