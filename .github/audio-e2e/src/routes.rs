@@ -114,7 +114,8 @@ pub fn run(mixer: &str) -> Result<()> {
     std::fs::create_dir_all(&dir).unwrap();
     let list = devices(eRender)?;
     list.iter().for_each(|d| println!("{}", d.1));
-    let mut ends = list.into_iter().map(|d| d.0);
+    // (that is the first cable once more, which cannot play on both)
+    let mut ends = list.into_iter().filter(|d| !d.1.contains("16ch")).map(|d| d.0);
     let ends = [ends.next().expect("an output"), ends.next().expect("two outputs")];
     let [a, b] = ends.clone();
     let mut room = Room { dir, mixer: Path::new(mixer).canonicalize().unwrap(), ends, failed: 0 };
