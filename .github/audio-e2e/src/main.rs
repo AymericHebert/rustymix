@@ -1,6 +1,7 @@
 //! Puts RustyMix's engine into Windows' own audio, plays through two virtual cables and measures what comes out: one cable
 //! stands for the headset, heard at its recording end, the other for the microphone, recorded as Discord would.
 //! CI only, as administrator: `audio-e2e path\to\rustymix.exe`. It restarts Windows' audio several times.
+mod routes;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -416,6 +417,12 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args[1] == "play" {
         return play(&args[2], &args[3], args[4].parse().unwrap());
+    }
+    if args[1] == "where" {
+        return routes::whereabouts(&args[2]);
+    }
+    if args[1] == "routes" {
+        return routes::run(&args[2]);
     }
     let dir = std::env::temp_dir().join("rustymix-e2e");
     let _ = std::fs::remove_dir_all(&dir);

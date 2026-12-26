@@ -1,0 +1,26 @@
+name: Routes
+on:
+  push:
+    branches: ['claude/**']
+    paths: ['.github/workflows/routes.yml', '.github/audio-e2e/src/routes.rs']
+permissions:
+  contents: read
+jobs:
+  routes:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: audio
+          workspaces: |
+            .
+            .github/audio-e2e
+      - run: cargo build --locked
+      - shell: pwsh
+        run: .github/virtual-cable.ps1
+      - working-directory: .github/audio-e2e
+        run: cargo run --release --locked -- routes ../../target/debug/rustymix.exe
+        timeout-minutes: 6
