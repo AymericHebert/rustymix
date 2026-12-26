@@ -55,7 +55,7 @@ fn choose(id: &str) -> Result<()> {
 }
 
 /// What choosing a device for one program in Windows' Volume mixer does.
-fn choose_for(pid: u32, flow: EDataFlow, id: &str) -> Result<()> {
+fn choose_for(pid: u32, flow: EDataFlow, id: &str, roles: &[ERole]) -> Result<()> {
     use windows::Win32::System::WinRT::RoGetActivationFactory;
     #[interface("ab3d4648-e242-459f-b02f-541c70306324")]
     unsafe trait IAudioPolicyConfig: IUnknown {}
@@ -67,7 +67,7 @@ fn choose_for(pid: u32, flow: EDataFlow, id: &str) -> Result<()> {
         let this = policy.as_raw();
         // (after the 6 every WinRT class has, and 19 others)
         let set: Set = std::mem::transmute(*(*(this as *const *const usize)).add(25));
-        for role in [eConsole, eMultimedia] {
+        for &role in roles {
             set(this, pid, flow, role, std::mem::transmute_copy(&id)).ok()?;
         }
     }
@@ -175,8 +175,8 @@ pub fn run(mixer: &str) -> Result<()> {
     let mic = mics.into_iter().find(|m| *m != usual).expect("two microphones");
     let mut mine: Vec<_> = MINE.iter().map(|n| room.app(n)).collect();
     for kid in &mine {
-        choose_for(kid.0.id(), eRender, &a)?;
-        choose_for(kid.0.id(), eCapture, &mic)?;
+        choose_for(kid.0.id(), eRender, &a, &[eConsole, eMultimedia])?;
+        choose_for(kid.0.id(), eCapture, &mic, &[eConsole, eMultimedia])?;
     }
     room.mic = mic;
     choose(&b)?;
@@ -239,6 +239,32 @@ pub fn run(mixer: &str) -> Result<()> {
     room.check("their own output still", &MINE, 0);
     room.check_mics(&MINE);
     choose(&a)?;
+
+    println!("# tied to a device in Windows by who knows whom");
+    let tied = ["open.exe"];
+    choose_for(kids[0].0.id(), eRender, &b, &[eConsole, eMultimedia, eCommunications])?;
+    let mixer = room.start(Some(""));
+    room.check("App device leaves it there", &tied, 1);
+    room.close(mixer);
+    room.check("RustyMix has quit", &tied, 1);
+    // (RustyMix now knows of the other device, and would give it back)
+    let mixer = room.start(Some(&a));
+    room.check("RustyMix sends it to the first output", &tied, 0);
+    mixer.kill();
+    let path = room.dir.join("config.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(&b) && text.contains(&a));
+    std::fs::write(&path, text.replace(&a, "@default")).unwrap();
+    let mixer = room.start(None);
+    for (end, id) in [(1, &b), (0, &a)] {
+        choose(id)?;
+        room.check("Windows default follows Windows", &tied, end);
+    }
+    room.close(mixer);
+    for (end, id) in [(1, &b), (0, &a)] {
+        choose(id)?;
+        room.check("and still does when RustyMix has quit", &tied, end);
+    }
 
     kids.into_iter().chain(mine).for_each(Kid::kill);
     println!("{}", std::fs::read_to_string(room.dir.join("log.txt")).unwrap_or_default());

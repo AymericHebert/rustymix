@@ -87,6 +87,14 @@ impl Router {
             self.original.insert(key.to_string(), before);
             self.changed = true;
         }
+        // Whoever has an app follow Windows' output wants that for good: a device it was tied to, perhaps by an earlier
+        // RustyMix whose settings are gone, does not come back on Quit.
+        if value.is_empty()
+            && let Some(own) = self.original.get_mut(key).filter(|own| own.iter().any(|o| !o.is_empty()))
+        {
+            *own = Default::default();
+            self.changed = true;
+        }
         self.give(pid, &[value.clone(), value.clone(), value])
     }
     /// Quit: every program gets its own output back, open (`open`, by process) or not.

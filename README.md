@@ -43,7 +43,7 @@ The channel strips preview adds these controls to version 0.3.0.
 
 | Task | Where to find it |
 | --- | --- |
-| Select an output | Click the device in Game, Chat, Media or Aux. |
+| Select an output | Click the device in Game, Chat, Media or Aux. With **Windows default**, the apps follow the output you choose in Windows, also after you quit. |
 | Tune your headset | Open **Equalizer → Output** and click **Set up output EQ** once. Then drag a bar in the graph up or down. |
 | Find headphone EQ | Open **Profiles → Online**, search for your headphones and click **Download**, then **Apply to Output**. |
 | Clean up the mic | Open **Microphone** and click **Set up the microphone** once. |

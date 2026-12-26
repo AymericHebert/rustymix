@@ -5,13 +5,13 @@ Keep headphones on for microphone tests. The new controls are opt-in. Existing a
 ## Send apps to different devices
 
 1. In **Mixer**, click the device under Game, Chat, Media or Aux.
-2. Select an output. For example, choose your headset for Game and Chat and your speakers for Media. **Keep app device** leaves the app's own Windows setting in control. **Windows default** follows the Windows default for each role.
+2. Select an output. For example, choose your headset for Game and Chat and your speakers for Media. **App device** leaves the app's own Windows setting in control: an app that is set to a device in the Windows Volume mixer stays there. **Windows default** removes that setting for good, so that the app follows the Windows default for each role, also after you quit.
 3. Drag an app into a strip, or assign an executable in **Apps**. Leave the app's internal device selector on Default. Some apps need to reopen the stream or restart.
 4. Use the vertical fader for the group, the small sliders for individual apps, and Master for all playback groups. The mic send is independent.
 
 RustyMix requests Windows per-app playback preferences through the private Windows audio policy interface. This can vary by Windows build. System sounds and processes that Windows cannot identify keep their original routes. Exclusive-mode apps may ignore the preferences. If routing fails, check **Settings → System → Sound → Volume mixer** in Windows.
 
-**Quit** gives every app the output back that was chosen for it in Windows before, or none, so that it follows Windows’ output again. That includes apps that were closed in the meantime. For those, RustyMix has to clear all such choices in Windows and make them again; one that you made in Windows yourself for an app that is closed just then returns when Windows starts again. Open apps also get their own volume back. If RustyMix was ended by force, start it and quit it. Closing to the tray keeps the mixer active, and with it the outputs of the groups.
+**Quit** gives every app the output back that was chosen for it in Windows before, or none (always after **Windows default**), so that it follows Windows’ output again. That includes apps that were closed in the meantime. For those, RustyMix has to clear all such choices in Windows and make them again; one that you made in Windows yourself for an app that is closed just then returns when Windows starts again. Open apps also get their own volume back. If RustyMix was ended by force, start it and quit it. Closing to the tray keeps the mixer active, and with it the outputs of the groups.
 
 ## Output EQ
 

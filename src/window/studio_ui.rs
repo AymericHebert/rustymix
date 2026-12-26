@@ -292,7 +292,8 @@ impl MixerWindow {
             _ if i == HEADSET => "The EQ applies to everything this device plays.",
             (true, true) => "",
             (true, false) => "The playback end of a virtual cable, such as VB-CABLE. Never your speakers.",
-            _ => "An app with a device of its own may need to switch to Default or restart. System sounds stay on Windows’ output.",
+            _ => "App device leaves each app on the output set for it in Windows. Windows default takes that away, so the apps follow \
+                  the output you choose in Windows. An app may need a restart to move.",
         };
         let strip = f.config.studio.strip(i);
         let current = if source { &strip.source } else { &strip.output };
