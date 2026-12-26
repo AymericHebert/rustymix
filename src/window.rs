@@ -1269,7 +1269,7 @@ impl MixerWindow {
                     .px(px(20.))
                     .child(row(
                         "Quit RustyMix",
-                        "Every app gets its own volume back. Closing the window keeps RustyMix running by the clock.",
+                        "Apps get their own volume and output back. Closing the window keeps RustyMix running by the clock.",
                         button("quit", "Quit", p).on_click(|_, _, cx| crate::shutdown(cx)).into_any_element(),
                     ))
                     .child(

@@ -1,8 +1,11 @@
 name: Routes
+
+# Which output Windows gives apps while RustyMix runs and after it has quit.
 on:
   push:
     branches: ['claude/**']
-    paths: ['.github/workflows/routes.yml', '.github/audio-e2e/src/routes.rs', 'src/**']
+    paths: ['.github/workflows/routes.yml', '.github/audio-e2e/src/routes.rs', 'src/audio.rs', 'src/audio/**', 'src/main.rs']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

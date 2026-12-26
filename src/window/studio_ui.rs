@@ -878,7 +878,7 @@ impl MixerWindow {
             .child(note(
                 format!(
                     "This deletes the output EQ and microphone processing, your settings, saved EQs and profiles, and {program}. \
-                     Every open app gets its own volume and output back. If the output EQ or the microphone is set up, Windows asks \
+                     Every app gets its own output back, and every open one its own volume. If the output EQ or the microphone is set up, Windows asks \
                      for permission and the sound stops for a few seconds."
                 ),
                 p,
@@ -887,8 +887,8 @@ impl MixerWindow {
                 let more = if missed.len() > 6 { format!(" and {} more", missed.len() - 6) } else { String::new() };
                 el.child(note(
                     format!(
-                        "Not open now: {}{more}. Open them first, or Windows may keep the volume and output RustyMix gave them. \
-                         You can also reset those in Windows' Volume mixer later.",
+                        "Not open now: {}{more}. Open them first, or Windows may keep the volume RustyMix gave them. \
+                         You can also change it in Windows' Volume mixer later.",
                         missed.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
                     ),
                     p,

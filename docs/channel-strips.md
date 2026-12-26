@@ -11,7 +11,7 @@ Keep headphones on for microphone tests. The new controls are opt-in. Existing a
 
 RustyMix requests Windows per-app playback preferences through the private Windows audio policy interface. This can vary by Windows build. System sounds and processes that Windows cannot identify keep their original routes. Exclusive-mode apps may ignore the preferences. If routing fails, check **Settings → System → Sound → Volume mixer** in Windows.
 
-**Quit** attempts to restore the original output preferences and app volumes for open sessions. Windows can retain a route if the app closed first or RustyMix exited abnormally. Reopen the app with RustyMix running and choose **Keep app device**, or select the app's previous device in Windows. Closing to the tray keeps the mixer active.
+**Quit** gives every app the output back that was chosen for it in Windows before, or none, so that it follows Windows’ output again. That includes apps that were closed in the meantime. For those, RustyMix has to clear all such choices in Windows and make them again; one that you made in Windows yourself for an app that is closed just then returns when Windows starts again. Open apps also get their own volume back. If RustyMix was ended by force, start it and quit it. Closing to the tray keeps the mixer active, and with it the outputs of the groups.
 
 ## Output EQ
 

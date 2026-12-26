@@ -109,8 +109,8 @@ impl Room {
             self.failed += !ok as usize;
         }
     }
-    fn check_mics(&mut self) {
-        for app in MINE {
+    fn check_mics(&mut self, apps: &[&str]) {
+        for app in apps {
             let mic = std::fs::read_to_string(self.dir.join(app).with_extension("txt.mic")).unwrap_or_default();
             let ok = mic == self.mic;
             println!("{} their own microphone: {app}{}", if ok { "ok  " } else { "FAIL" }, if ok { String::new() } else { format!(" has {mic:?}") });
@@ -181,7 +181,7 @@ pub fn run(mixer: &str) -> Result<()> {
     room.mic = mic;
     choose(&b)?;
     room.check("their own output, whatever is chosen in Windows", &MINE, 0);
-    room.check_mics();
+    room.check_mics(&MINE);
     choose(&a)?;
 
     for round in ["first", "second"] {
@@ -201,8 +201,9 @@ pub fn run(mixer: &str) -> Result<()> {
         room.check("closed before that, opened after", &["shut.exe", "two/twin.exe"], 0);
         choose(&b)?;
         room.check("the other output chosen in Windows", &all, 1);
-        room.check("their own output still", &MINE, 0);
-        room.check_mics();
+        // (the one that was closed has it again when Windows has started anew: see the end)
+        room.check("their own output still", &MINE[..1], 0);
+        room.check_mics(&MINE[..1]);
         choose(&a)?;
         room.check("and back", &all, 0);
     }
@@ -221,7 +222,7 @@ pub fn run(mixer: &str) -> Result<()> {
     let mixer = room.start(None);
     room.check("RustyMix sends them to the other output", &all, 1);
     mixer.kill();
-    kids.drain(..).for_each(Kid::kill);
+    kids.drain(..).chain(mine.drain(..)).for_each(Kid::kill);
     // (as far as sound goes)
     let _ = Command::new("powershell").args(["-Command", "Restart-Service audiosrv -Force"]).status();
     sleep(3000);
@@ -229,6 +230,15 @@ pub fn run(mixer: &str) -> Result<()> {
     room.close(mixer);
     kids.extend(all.iter().map(|n| room.app(n)));
     room.check("RustyMix has quit", &all, 0);
+    let _ = Command::new("powershell").args(["-Command", "Restart-Service audiosrv -Force"]).status();
+    sleep(3000);
+    choose(&b)?;
+    kids.drain(..).for_each(Kid::kill);
+    kids.extend(all.iter().chain(&MINE).map(|n| room.app(n)));
+    room.check("Windows has started again, with the other output", &all, 1);
+    room.check("their own output still", &MINE, 0);
+    room.check_mics(&MINE);
+    choose(&a)?;
 
     kids.into_iter().chain(mine).for_each(Kid::kill);
     println!("{}", std::fs::read_to_string(room.dir.join("log.txt")).unwrap_or_default());

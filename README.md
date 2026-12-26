@@ -62,7 +62,7 @@ Enable **Headset → Use the SteelSeries ChatMix wheel** for an Arctis 7+, 7P+, 
 ### Settings and background audio
 
 - Choose **System**, **Light** or **Dark**. The mark around what the keyboard is on follows the rustyfiles accent when available, otherwise Windows’ own.
-- **Close to tray** keeps the mix active after you close the window. Use **Quit** to restore each app’s own volume, including hidden apps.
+- **Close to tray** keeps the mix active after you close the window. Use **Quit** to give every open app its own volume back, including hidden ones, and every app its own output.
 - Settings and app assignments are saved in `%APPDATA%\rustymix\config.json`.
 
 ## Uninstall
@@ -85,7 +85,7 @@ If the window does not open, quit RustyMix from the notification area and run `r
 
 There is no driver, no service and no scheduled task. Uninstalling removes all of the above and puts back what was there before, with these exceptions:
 
-- An app that is closed at that moment can keep the volume and output RustyMix last gave it. The uninstaller names those apps, so you can open them first. You can also reset them in Windows under **System → Sound → Volume mixer**.
+- An app that is closed at that moment can keep the volume RustyMix last gave it. The uninstaller names those apps, so you can open them first. You can also change it in Windows under **System → Sound → Volume mixer**.
 - `DisableProtectedAudioDG` stays on if Equalizer APO or rustyeq is installed, because they need it too.
 - On PCs where even an administrator may not change a device's effects, the setup gives administrators that right, and they keep it.
 - Settings of other Windows accounts that used RustyMix stay in their `%APPDATA%\rustymix`.

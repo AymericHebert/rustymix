@@ -112,14 +112,11 @@ fn remove_program(exe: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The apps that are not there to get their own volume or output back, for which Windows would remember what RustyMix set last.
+/// The apps that are not there to get their own volume back, for which Windows would remember what RustyMix set last.
 pub fn missed(s: &State) -> Vec<String> {
     let (config, balance) = (&s.config, s.balance());
-    let outputs = &config.studio.previous_outputs;
     let changed = |k: &String| (config.session_level(k, balance) - config.app_volume(k)).abs() > 0.01;
-    let keys: std::collections::BTreeSet<_> =
-        config.app_volume.keys().filter(|k| changed(k)).chain(outputs.keys()).filter(|k| !s.apps.iter().any(|a| a.key == **k)).collect();
-    keys.into_iter().map(|k| display_name(k)).collect()
+    config.app_volume.keys().filter(|k| changed(k) && !s.apps.iter().any(|a| a.key == **k)).map(|k| display_name(k)).collect()
 }
 
 #[cfg(test)]
@@ -162,7 +159,6 @@ mod tests {
         s.apps.push(crate::shared::LiveApp { key: "open.exe".into(), active: false, peak: 0. });
         assert!(missed(&s).is_empty());
         s.config.channel_mut(crate::model::Category::Game).volume = 0.5;
-        s.config.studio.previous_outputs.insert("moved.exe".into(), Default::default());
-        assert_eq!(missed(&s), [display_name("game.exe"), display_name("moved.exe")]);
+        assert_eq!(missed(&s), [display_name("game.exe")]);
     }
 }
