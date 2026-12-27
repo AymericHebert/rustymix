@@ -4,7 +4,7 @@ use super::*;
 use gpui_kit::accesskit::Toggled;
 use gpui_kit::component::spinner::Spinner;
 use crate::shared::Health;
-use crate::studio::{DEFAULT, Device, Equalizer, Filter, HEADSET, NAMES, Studio, VIRTUAL_MIC, cable_end, mic_pair};
+use crate::studio::{DEFAULT, Device, Equalizer, Filter, HEADSET, NAMES, Studio, cable_end};
 use crate::{dsp::Coeff, profiles};
 
 pub(super) struct StudioUi {
@@ -251,7 +251,7 @@ fn tone(i: usize) -> Tone {
 
 /// The device to set up when none was chosen: the one in use.
 fn likely(devices: &[Device], input: bool) -> Option<&Device> {
-    devices.iter().filter(|d| d.input == input && !d.native && !d.is_cable()).max_by_key(|d| d.default)
+    devices.iter().filter(|d| d.input == input && !d.is_cable()).max_by_key(|d| d.default)
 }
 
 /// Where the graph's left edge lies; from there to its right edge are ten octaves, one for each band as they come.
@@ -410,9 +410,7 @@ impl MixerWindow {
     pub(super) fn device_button(&self, i: usize, source: bool, what: &str, size: f32, f: &Frame, p: &Palette, cx: &Context<Self>) -> Stateful<Div> {
         let strip = f.config.studio.strip(i);
         let id = if source { &strip.source } else { &strip.output };
-        let name = if id == VIRTUAL_MIC {
-            "RustyMix Microphone"
-        } else if id == DEFAULT {
+        let name = if id == DEFAULT {
             "Windows default"
         } else if id.is_empty() {
             match (i == MIC, source) {
@@ -451,11 +449,8 @@ impl MixerWindow {
         if !source && i < MIC {
             choices.push((DEFAULT.into(), "Windows default".into()))
         }
-        if i == MIC && !source && mic_pair(&f.devices).is_ok() {
-            choices.push((VIRTUAL_MIC.into(), "RustyMix Microphone, for Discord and OBS".into()))
-        }
         for d in &f.devices {
-            if d.native || d.input != input || (!input && i == MIC && d.default) {
+            if d.input != input || (!input && i == MIC && d.default) {
                 continue;
             }
             choices.push((d.id.clone(), d.name.clone()))
@@ -477,7 +472,7 @@ impl MixerWindow {
                         } else {
                             strip.output = id.clone()
                         }
-                        if i == MIC && !source && id != VIRTUAL_MIC {
+                        if i == MIC && !source {
                             c.studio.voice.always_stream = false;
                         }
                     });
@@ -1071,15 +1066,8 @@ impl MixerWindow {
         let mic = &f.config.studio.strips[MIC];
         let send = &mic.output;
         let engine = f.engine[1] != Health::Absent;
-        let native = send == VIRTUAL_MIC;
-        let driver = mic_pair(&f.devices);
         let hint = if engine {
             "In Discord, choose this microphone as usual under Voice & Video and turn Discord’s own noise suppression off.".into()
-        } else if native {
-            match driver {
-                Ok((capture, _)) => format!("Discord → Voice & Video → Input Device → {}", capture.name),
-                Err(reason) => format!("{reason}. Send paused. Check the driver or choose a virtual cable."),
-            }
         } else if let Some(end) = cable_end(&f.devices, send) {
             format!("In Discord: Settings → Voice & Video → Input Device → {}. Turn Discord’s own noise suppression off.", end.name)
         } else if !send.is_empty() {
@@ -1253,7 +1241,7 @@ impl MixerWindow {
                                                     .show("mute-send", p)
                                                     .on_click(Self::flip(cx, |s| s.voice.muted = !s.voice.muted)),
                                             )
-                                            .when(cabled || native && driver.is_ok(), |el| {
+                                            .when(cabled, |el| {
                                                 el.child(
                                                     Switch::new("Always stream", voice.always_stream)
                                                         .wide(TOOL)
@@ -1264,7 +1252,7 @@ impl MixerWindow {
                                     )
                                     .child(small_box(Knob::Send)),
                             )
-                            .when(cabled || native && driver.is_ok(), |el| {
+                            .when(cabled, |el| {
                                 el.child(words(
                                     if voice.always_stream {
                                         "Your mic stays active even without listeners, including in the tray."
