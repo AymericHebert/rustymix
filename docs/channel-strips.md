@@ -57,7 +57,7 @@ Two stages remove noise: the first takes out what stays the same, such as a fan 
 
 ### Without the setup
 
-**Send to** passes the processed microphone to a virtual cable such as [VB-CABLE](https://vb-audio.com/Cable/) instead; select the cable's other end in Discord. The microphone then opens only while an app records from the cable, and RustyMix has to be running. The [RustyMix Microphone driver](../driver/README.md) would do the same but is not signed by Microsoft, so Windows does not load it on a normal PC.
+**Send to** passes the processed microphone to a virtual cable such as [VB-CABLE](https://vb-audio.com/Cable/) instead; select the cable's other end in Discord. The microphone then opens only while an app records from the cable, and RustyMix has to be running.
 
 ## Hardware verification checklist
 

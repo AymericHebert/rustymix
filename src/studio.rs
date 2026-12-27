@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const NAMES: [&str; 6] = ["Game", "Chat", "Media", "Aux", "Input", "Output"];
-pub const VIRTUAL_MIC: &str = "@rustymix-mic";
 pub const MIC: usize = 4;
 /// [`Studio::headset`], where a strip is asked for by number.
 pub const HEADSET: usize = 5;
@@ -51,7 +50,6 @@ pub struct Device {
     pub name: String,
     pub input: bool,
     pub default: bool,
-    pub native: bool,
     pub listening: Option<bool>,
     /// The hardware (or driver) this endpoint belongs to: both ends of a virtual cable share it.
     pub adapter: String,
@@ -66,22 +64,6 @@ impl Device {
 pub fn cable_end<'a>(devices: &'a [Device], feed: &str) -> Option<&'a Device> {
     let feed = devices.iter().find(|d| !d.input && d.id == feed && d.is_cable())?;
     devices.iter().find(|d| d.input && d.adapter == feed.adapter)
-}
-
-// Require a unique pair. Do not guess when an adapter is partially installed or duplicated.
-pub fn mic_pair(devices: &[Device]) -> Result<(&Device, &Device), &'static str> {
-    let mut capture = devices.iter().filter(|d| d.native && d.input);
-    let mut feed = devices.iter().filter(|d| d.native && !d.input);
-    let (Some(input), Some(output)) = (capture.next(), feed.next()) else {
-        return Err("RustyMix mic driver missing or disabled");
-    };
-    if capture.next().is_some() || feed.next().is_some() {
-        return Err("Multiple RustyMix mic adapters");
-    }
-    if output.default {
-        return Err("Change the Windows default output from Mic Feed");
-    }
-    Ok((input, output))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -132,6 +114,10 @@ impl Studio {
                 self.library.entry(name.clone()).or_insert(Equalizer { name, ..old.eq });
             }
         }
+        // (the name of a virtual microphone that was never released)
+        if self.strips[MIC].output == "@rustymix-mic" {
+            self.strips[MIC].output.clear();
+        }
         self
     }
 
@@ -145,31 +131,14 @@ impl Studio {
         if target.is_empty() {
             return Err("Choose a mic send or test with headphones");
         }
-        let Some(from) = devices.iter().find(|d| !d.native && d.input && d.id == strip.source) else {
+        let Some(from) = devices.iter().find(|d| d.input && d.id == strip.source) else {
             return Err("Source disconnected");
         };
-        let to = if target == VIRTUAL_MIC {
-            let (capture, feed) = mic_pair(devices)?;
-            if !self.voice.always_stream {
-                match capture.listening {
-                    Some(true) => {}
-                    Some(false) => return Err("Waiting for a recording app"),
-                    None => return Err("Cannot detect recording apps. Try Always stream."),
-                }
-            }
-            feed
-        } else if let Some(device) =
-            devices.iter().find(|d| !d.native && !d.input && (d.id == target || (target == DEFAULT && d.default)))
-        {
-            device
-        } else {
+        let Some(to) = devices.iter().find(|d| !d.input && (d.id == target || (target == DEFAULT && d.default))) else {
             return Err("Output disconnected");
         };
         // The physical microphone stays closed until something records from the cable.
-        if target != VIRTUAL_MIC
-            && !self.voice.always_stream
-            && cable_end(devices, &to.id).is_some_and(|d| d.listening == Some(false))
-        {
+        if !self.voice.always_stream && cable_end(devices, &to.id).is_some_and(|d| d.listening == Some(false)) {
             return Err("Waiting for a recording app");
         }
         if !monitor && self.strips[..MIC].iter().any(|s| s.output == to.id) {
@@ -274,38 +243,13 @@ mod tests {
         assert_eq!(of(&s, &a.replace("FAa", "FAc")), None);
     }
 
+    /// An older version could send the microphone to a driver of its own, which is no more.
     #[test]
-    fn virtual_mic_requires_a_listener_and_never_falls_back_to_speakers() {
-        let mut studio = Studio::default();
-        let mut d = ["mic", "headphones", "capture", "feed"].map(|id| Device {
-            id: id.into(),
-            input: matches!(id, "mic" | "capture"),
-            native: matches!(id, "capture" | "feed"),
-            default: id == "headphones",
-            ..Default::default()
-        });
-        studio.strips[MIC].source = "mic".into();
-        studio.strips[MIC].output = VIRTUAL_MIC.into();
-        assert!(studio.mic_patch(&d[..3], false).is_err());
-        assert!(studio.mic_patch(&d, false).is_err());
-        d[2].listening = Some(false);
-        assert_eq!(studio.mic_patch(&d, false), Err("Waiting for a recording app"));
-        assert_eq!(studio.mic_patch(&d, true).unwrap().unwrap().to, "headphones");
-        studio.voice.always_stream = true;
-        assert_eq!(studio.mic_patch(&d, false).unwrap().unwrap().to, "feed");
-        studio.voice.always_stream = false;
-        d[2].listening = Some(true);
-        assert_eq!(studio.mic_patch(&d, false).unwrap().unwrap().to, "feed");
-        studio.voice.muted = true;
-        assert_eq!(studio.mic_patch(&d, false), Ok(None));
-        studio.voice.muted = false;
-        d[3].default = true;
-        assert!(studio.mic_patch(&d, false).is_err());
-        d[3].default = false;
-        studio.strips[MIC].source = "capture".into();
-        assert!(studio.mic_patch(&d, false).is_err());
-        let mut duplicate = d.to_vec();
-        duplicate.push(d[2].clone());
-        assert!(mic_pair(&duplicate).is_err());
+    fn a_send_to_the_old_virtual_microphone_is_forgotten() {
+        let old = r#"{"strips":[{},{},{},{},{"source":"mic","output":"@rustymix-mic"}]}"#;
+        let s = serde_json::from_str::<Studio>(old).unwrap().updated();
+        assert_eq!((s.strips[MIC].source.as_str(), s.strips[MIC].output.as_str()), ("mic", ""));
+        let cable = old.replace("@rustymix-mic", "cable");
+        assert_eq!(serde_json::from_str::<Studio>(&cable).unwrap().updated().strips[MIC].output, "cable");
     }
 }

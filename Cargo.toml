@@ -31,7 +31,6 @@ tray-icon = "0.28"
 # HyperGlass: rustyfiles' glass engine, without any GPUI in it
 rf-glass = { git = "https://github.com/gelenmedya/rustyfiles", rev = "9a1166957b35c23dea776cad9b525fff773bba34" }
 windows-registry = "0.6"
-windows-core = "0.62"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
