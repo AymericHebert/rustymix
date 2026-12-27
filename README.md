@@ -14,7 +14,12 @@
   <a href="https://github.com/AymericHebert/rustymix/blob/main/LICENSE">MIT license</a>
 </p>
 
-RustyMix is a standalone companion to [rustyfiles](https://github.com/gelenmedya/rustyfiles).
+<p align="center">
+  <img src="docs/pictures/mixer.png" width="400" alt="The mixer in the dark theme: a slider each for Game, Chat, Media, Aux and the microphone">
+  <img src="docs/pictures/mixer-light.png" width="400" alt="The same mixer in the light theme">
+</p>
+
+RustyMix is a standalone companion to [rustyfiles](https://github.com/gelenmedya/rustyfiles). Its small window opens above the clock when you click the icon there, and gets out of the way when you click elsewhere.
 By default each app keeps its current output. You can select a device for each playback group, adjust the Windows microphone and use ChatMix without installing a driver.
 
 It can also shape the sound:
@@ -25,6 +30,12 @@ It can also shape the sound:
 Both run inside Windows' own audio engine, with no driver and no virtual cable. Setting them up takes administrator permission once and stops the sound for a few seconds.
 
 See [how it works and its limits](docs/channel-strips.md).
+
+| Equalizer | Microphone |
+| --- | --- |
+| <img src="docs/pictures/equalizer.png" width="400" alt="Ten bands as a graph, with the numbers of the chosen band below"> | <img src="docs/pictures/microphone.png" width="400" alt="Microphone level, a 10 second test, noise cancellation, noise gate and compressor"> |
+| **Profiles** | **Apps** |
+| <img src="docs/pictures/profiles.png" width="400" alt="Ready-made and saved EQs, and a search for headphones"> | <img src="docs/pictures/apps.png" width="400" alt="Every app with its group, and an eye to hide and mute it"> |
 
 ## Install
 

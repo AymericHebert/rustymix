@@ -18,6 +18,7 @@ The window is small and opens over the tray icon. How it works is in [docs/compa
 | `src/studio.rs`, `src/setup.rs` | EQ and microphone settings, and putting the engine on a device |
 | `engine/`, `sound/` | The part that runs inside Windows' own audio process, and the sound processing |
 | `.github/audio-e2e/` | Tests that play and record real sound on Windows |
+| `docs/pictures/` | The pictures in the README, taken on Linux at double size (`GPUI_X11_SCALE_FACTOR=2`) with the made-up apps |
 | `docs/channel-strips.md`, `docs/releasing.md` | How the EQ and the microphone work and their limits; how to release |
 
 ## Rules
