@@ -23,7 +23,7 @@ use rustymix_sound::dsp;
 mod setup;
 #[cfg(not(windows))]
 mod setup {
-    pub fn request(_: crate::shared::Shared, _: Vec<String>) {}
+    pub fn request(_: crate::shared::Shared, _: String, _: bool) {}
     pub fn remove_all() -> Result<(), String> {
         Ok(())
     }
@@ -336,12 +336,17 @@ mod demo {
                     s.config.studio.headset.output = "phones".into();
                     let status = rustymix_sound::place::Status { rate: 48000, ..Default::default() };
                     s.engine = [Health::Working(status.clone()), Health::Working(status)];
+                    s.engine_on = vec!["phones".into(), "mic".into()];
                 }
             }
             let mut t = 0.0f32;
             loop {
                 {
                     let mut s = shared.lock();
+                    if engine {
+                        let on = s.config.studio.headset.output == "phones";
+                        s.engine[0] = if on { s.engine[1].clone() } else { Health::Absent };
+                    }
                     let change = s.mic_request.take();
                     if let Some(mic) = &mut s.hardware {
                         match change {

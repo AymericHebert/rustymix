@@ -19,9 +19,13 @@ RustyMix requests Windows per-app playback preferences through the private Windo
 2. Click **Set up output EQ** and allow the change when Windows asks. The sound stops for a few seconds. An app that stays silent afterwards needs a restart.
 3. Move a band, or load a profile for your headphones.
 
-The EQ applies to everything the device plays. Game, Chat, Media and Aux have their own volume and output, but share this EQ. Drag a point on the curve to change its frequency and gain, and use Q and Peak, Low shelf or High shelf for its shape. Boosts past full scale are turned down rather than clipped; lower the preamp if that is audible. **Bypass EQ** compares with and without the filters. **Save copy** keeps the EQ in your library.
+The EQ applies to everything the device plays. Game, Chat, Media and Aux have their own volume and output, but share the EQ of the output they play on.
 
-**Keep on when RustyMix is closed** covers the output and the microphone. **Remove output EQ** takes the engine out and puts the device's previous settings back.
+Each output has its own EQ. Choose another one in **Equalizer → Output** and set it up the same way; the first keeps its own, and both work at the same time. The list marks those that are set up with **EQ**. An output you choose for the first time starts with a copy of the EQ you had before. Choosing an output here does not change where apps play.
+
+Drag a point on the curve to change its frequency and gain, and use Q and Peak, Low shelf or High shelf for its shape. Boosts past full scale are turned down rather than clipped; lower the preamp if that is audible. **Bypass EQ** compares with and without the filters. **Save copy** keeps the EQ in your library.
+
+**Keep on when RustyMix is closed** covers all outputs and the microphone. **Remove output EQ** takes the engine out of the output shown and puts its previous settings back. Other outputs and the microphone are left alone, and RustyMix remembers the EQ in case you set it up again.
 
 ### How it works
 

@@ -180,6 +180,8 @@ struct Lab {
     ends: [String; 4],
     /// Where RustyMix itself sends the microphone, if anywhere.
     send: String,
+    /// An output that is not the one shown in the window, with its EQ at 1 kHz in dB.
+    other: Option<(usize, f64)>,
 }
 /// The two cables as microphones: one has a driver from before Windows 8.1, whose effects have places of their own.
 const OLD: [usize; 2] = [3, 2];
@@ -195,15 +197,19 @@ impl Lab {
     }
     /// Runs RustyMix with a headset EQ of `cut` dB at 1 kHz, and the recording end `mic` as the microphone.
     fn mixer(&self, cut: f64, mic: usize, clean: bool) -> Kid {
-        let bands: Vec<_> = [32., 64., 125., 250., 500., 1000., 2000., 4000., 8000., 16000.]
+        let strip = |end: usize, cut: f64| {
+            let bands: Vec<_> = [32., 64., 125., 250., 500., 1000., 2000., 4000., 8000., 16000.]
             .iter()
             .map(|hz| format!(r#"{{"kind":"Peak","hz":{hz:.1},"db":{:.1},"q":1.0}}"#, if *hz == 1000. { cut } else { 0. }))
             .collect();
+            format!(r#"{{"output":{:?},"eq":{{"name":"T","bands":[{}],"preamp":0.0}}}}"#, self.ends[end], bands.join(","))
+        };
+        let other = self.other.map(|(end, cut)| format!("{:?}:{}", self.ends[end], strip(end, cut))).unwrap_or_default();
         let config = format!(
             r#"{{"start_with_windows":false,"start_hidden":true,
-            "studio":{{"headset":{{"output":{:?},"eq":{{"name":"T","bands":[{}],"preamp":0.0}}}},
+            "studio":{{"headset":{},"other_outputs":{{{other}}},
             "strips":[{{}},{{}},{{}},{{}},{{"source":{:?},"output":{:?}}}],"voice":{{"suppression":{clean},"strength":1.0}}}}}}"#,
-            self.ends[0], bands.join(","), self.ends[mic], self.send,
+            strip(0, cut), self.ends[mic], self.send,
         );
         std::fs::write(self.dir.join("config.json"), config).unwrap();
         let log = std::fs::File::options().create(true).append(true).open(self.dir.join("log.txt")).unwrap();
@@ -269,10 +275,14 @@ impl Lab {
         self.hear_app("voice.exe", kind)
     }
     fn hear_app(&self, name: &str, kind: &str) -> Result<f64> {
+        self.hear_at(NEW, name, kind)
+    }
+    /// The first tone, played by `name` into one end of a cable and heard at the other.
+    fn hear_at(&self, [to, from]: [usize; 2], name: &str, kind: &str) -> Result<f64> {
         // (again if the machine dropped some sound, as in `hear_for`: a jump in the tone falsifies its level)
         for last in [false, false, true] {
-            let app = self.app(name, &self.ends[0], kind, TONES[0]);
-            let ear = Ear::new(open(&self.end(1, eCapture)?, false)?)?;
+            let app = self.app(name, &self.ends[to], kind, TONES[0]);
+            let ear = Ear::new(open(&self.end(from, eCapture)?, false)?)?;
             sleep(2000);
             let sound = ear.listen(1000)?;
             app.kill();
@@ -324,12 +334,12 @@ impl Lab {
         println!("     clicks heard after {all:.1?}");
         Ok(all.iter().sum::<f64>() / all.len() as f64)
     }
-    /// Everything about the two devices that the setup may touch, as the registry has it.
+    /// Everything about the devices that the setup may touch, as the registry has it.
     fn registry(&self) -> String {
         let base = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion";
         let guid = |i: usize| self.ends[i].rsplit('.').next().unwrap();
         let effects = |flow, i| format!(r"{base}\MMDevices\Audio\{flow}\{}\FxProperties", guid(i));
-        [effects("Render", 0), effects("Capture", 1), effects("Capture", 2), format!(r"{base}\Audio")]
+        [effects("Render", 0), effects("Capture", 1), effects("Capture", 2), effects("Render", 3), format!(r"{base}\Audio")]
             .map(|key| {
                 let out = Command::new("reg").args(["query", &key]).output().unwrap();
                 String::from_utf8_lossy(&out.stdout).into_owned()
@@ -441,7 +451,7 @@ fn main() -> Result<()> {
         (end(&plays), end(&records))
     };
     let ((headset, ear), (voice, mic)) = (cable(true), cable(false));
-    let mut lab = Lab { dir, mixer: Path::new(&args[1]).canonicalize().unwrap(), failed: vec![], ends: [headset, ear, mic, voice], send: String::new() };
+    let mut lab = Lab { dir, mixer: Path::new(&args[1]).canonicalize().unwrap(), failed: vec![], ends: [headset, ear, mic, voice], send: String::new(), other: None };
     // The engine writes down what Windows asks of it if this exists.
     let data = Path::new(r"C:\ProgramData\RustyMix\engine");
     std::fs::create_dir_all(data).unwrap();
@@ -506,6 +516,24 @@ fn main() -> Result<()> {
     let ([g, _], _) = lab.hear()?;
     lab.check("1 kHz change, dB", g - g0, 5.9..=6.1);
     mixer.kill();
+
+    println!("\n# another output with an EQ of its own");
+    let other0 = lab.hear_at(OLD, "game.exe", "tone")?;
+    lab.engine(&[0, 3]);
+    lab.other = Some((3, -6.));
+    let mixer = lab.mixer(-12., 1, false);
+    for (what, ends, before, want) in [("shown", NEW, g0, -12.), ("other", OLD, other0, -6.)] {
+        let level = lab.hear_at(ends, "game.exe", "tone")?;
+        lab.check(&format!("1 kHz change on the {what} output, dB"), level - before, want - 0.1..=want + 0.1);
+    }
+    println!("     the EQ taken off the one shown");
+    lab.engine(&[3]);
+    for (what, ends, before, want) in [("shown", NEW, g0, 0.), ("other", OLD, other0, -6.)] {
+        let level = lab.hear_at(ends, "game.exe", "tone")?;
+        lab.check(&format!("1 kHz change on the {what} output, dB"), level - before, want - 0.1..=want + 0.1);
+    }
+    mixer.kill();
+    lab.other = None;
 
     println!("\n# a microphone with a newer driver");
     lab.engine(&[]);

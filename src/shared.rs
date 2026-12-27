@@ -106,6 +106,8 @@ pub struct State {
     pub devices: Vec<crate::studio::Device>,
     /// The engine on the chosen headset and on the chosen microphone.
     pub engine: [Health; 2],
+    /// The GUIDs of all devices that have the engine.
+    pub engine_on: Vec<String>,
     /// Windows is being asked to put the engine in place or take it out, and why that failed the last time.
     pub setting_up: bool,
     pub setup_error: Option<String>,

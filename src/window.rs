@@ -171,10 +171,18 @@ impl Render for DragPreview {
     }
 }
 
+impl Frame {
+    /// Whether the engine is on this device, whichever is chosen.
+    fn has_engine(&self, id: &str) -> bool {
+        let id = id.to_ascii_lowercase();
+        self.engine_on.iter().any(|guid| id.ends_with(guid))
+    }
+}
 /// What the window draws, copied out of `Shared` once per frame.
 struct Frame {
     devices: Vec<crate::studio::Device>,
     engine: [crate::shared::Health; 2],
+    engine_on: Vec<String>,
     setting_up: bool,
     setup_error: Option<String>,
     status: [String; 5],
@@ -423,6 +431,7 @@ impl MixerWindow {
             hardware: s.hardware.clone(),
             devices: s.devices.clone(),
             engine: s.engine.clone(),
+            engine_on: s.engine_on.clone(),
             setting_up: s.setting_up,
             setup_error: s.setup_error.clone(),
             status: s.status.clone(),
