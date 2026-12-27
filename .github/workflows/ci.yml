@@ -18,6 +18,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Test
         run: cargo test --locked --workspace
       - name: Clippy

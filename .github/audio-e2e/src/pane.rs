@@ -128,6 +128,18 @@ fn icon() -> Result<RECT> {
     }
 }
 
+/// Takes the icon out of the panel under `^`, as dragging it onto the taskbar does. (Windows 11 puts every new one in there.)
+fn pin(mixer: &Path) {
+    let icons = r"HKCU\Control Panel\NotifyIconSettings";
+    let name = mixer.file_name().unwrap().to_str().unwrap();
+    let out = Command::new("reg").args(["query", icons, "/s", "/d", "/f", name]).output().unwrap();
+    for key in String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.starts_with("HKEY")) {
+        println!("     on the taskbar: {key}");
+        let _ = Command::new("reg").args(["add", key, "/v", "IsPromoted", "/t", "REG_DWORD", "/d", "1", "/f"]).status();
+    }
+    sleep(2000);
+}
+
 /// `audio-e2e window path\to\rustymix.exe`: the window opens above the clock and goes away again, every page shows, and Quit ends it.
 /// Saves pictures.
 pub fn run(mixer: &str) -> Result<()> {
@@ -145,6 +157,7 @@ pub fn run(mixer: &str) -> Result<()> {
     let pane = Pane { mixer };
     check("started by the clock, without a window", !pane.visible());
 
+    pin(&pane.mixer);
     let icon = icon()?;
     println!("     the icon is at {icon:?}");
     let middle = POINT { x: (icon.left + icon.right) / 2, y: (icon.top + icon.bottom) / 2 };
