@@ -17,7 +17,26 @@ pub fn area(r: Rect) -> Area {
     Area { left, top, right: left + r.size.width as i32, bottom: top + r.size.height as i32 }
 }
 
-pub fn create(tx: UnboundedSender<Wake>) -> Option<TrayIcon> {
+/// How the icon looks: on a light taskbar or a dark one, and how many pixels wide.
+pub type Look = (bool, u32);
+
+/// The faders in black or white (`icon.rc`), as Windows draws its own icons there.
+fn icon((light, size): Look) -> Option<Icon> {
+    Icon::from_resource(if light { 3 } else { 2 }, Some((size, size))).ok()
+}
+
+/// Draws the icon anew if the taskbar has become light or dark, or its scale is another.
+pub fn follow(tray: &TrayIcon, shown: &mut Look) {
+    let now = crate::platform::taskbar();
+    if *shown != now
+        && let Some(icon) = icon(now)
+        && tray.set_icon(Some(icon)).is_ok()
+    {
+        *shown = now;
+    }
+}
+
+pub fn create(tx: UnboundedSender<Wake>, look: Look) -> Option<TrayIcon> {
     let open = MenuItem::new("Open RustyMix", true, None);
     let quit = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
@@ -26,7 +45,7 @@ pub fn create(tx: UnboundedSender<Wake>) -> Option<TrayIcon> {
     menu.append(&quit).ok()?;
 
     let tray = match TrayIconBuilder::new()
-        .with_icon(Icon::from_resource(1, Some((32, 32))).ok()?)
+        .with_icon(icon(look)?)
         .with_tooltip("RustyMix")
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)

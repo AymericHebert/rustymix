@@ -140,6 +140,28 @@ fn pin(mixer: &Path) {
     sleep(2000);
 }
 
+/// Makes the taskbar light or dark, as Windows' own settings do.
+fn taskbar(light: bool) {
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    let value = if light { "1" } else { "0" };
+    let _ = Command::new("reg").args(["add", key, "/v", "SystemUsesLightTheme", "/t", "REG_DWORD", "/d", value, "/f"]).status();
+    let what = w!("ImmersiveColorSet");
+    unsafe { SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(what.as_ptr() as isize), SMTO_ABORTIFHUNG, 2000, None) };
+    // (RustyMix looks once a second)
+    sleep(4000);
+}
+/// How many pixels of the screen in `area` have this colour.
+fn count(area: RECT, [r, g, b]: [i32; 3]) -> usize {
+    let screen = unsafe { GetDC(None) };
+    let all = (area.top..area.bottom).flat_map(|y| (area.left..area.right).map(move |x| (x, y)));
+    let found = all.map(|(x, y)| unsafe { GetPixel(screen, x, y) }.0 as i32).filter(|c| {
+        [(c & 255, r), (c >> 8 & 255, g), (c >> 16 & 255, b)].iter().all(|(got, want)| (got - want).abs() <= 8)
+    });
+    let found = found.count();
+    unsafe { ReleaseDC(None, screen) };
+    found
+}
+
 /// `audio-e2e window path\to\rustymix.exe`: the window opens above the clock and goes away again, every page shows, and Quit ends it.
 /// Saves pictures.
 pub fn run(mixer: &str) -> Result<()> {
@@ -202,6 +224,18 @@ pub fn run(mixer: &str) -> Result<()> {
     // (what ending a task politely does, and Alt+F4)
     unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0))? };
     check("closing it leaves RustyMix by the clock", pane.becomes(false) && app.0.try_wait().unwrap().is_none());
+    let _ = unsafe { SetCursorPos(work.left + 250, work.top + 20) };
+    // the handle with the colour is in one of two oranges, see `docs/icon.py`
+    for (light, name, colour, other) in [
+        (false, "8 A dark taskbar", [255, 144, 104], [196, 67, 26]),
+        (true, "9 A light taskbar", [196, 67, 26], [255, 144, 104]),
+    ] {
+        taskbar(light);
+        picture(name);
+        let found = (count(icon, colour), count(icon, other));
+        println!("     {found:?} pixels in the two colours");
+        check(name, found.0 >= 6 && found.1 == 0);
+    }
     pane.quit()?;
     let gone = (0..60).any(|_| {
         sleep(100);
@@ -209,7 +243,7 @@ pub fn run(mixer: &str) -> Result<()> {
     });
     check("Quit ends it", gone);
     if !gone {
-        picture("8 not ended");
+        picture("10 not ended");
         app.kill();
     }
     assert_eq!(failed, 0, "see FAIL above");

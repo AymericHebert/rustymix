@@ -7,9 +7,9 @@ mod imp {
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
-    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, IsWindowVisible, ShowWindow, SW_HIDE, SW_SHOW};
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI};
+    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, IsWindowVisible, SM_CXSMICON, ShowWindow, SW_HIDE, SW_SHOW};
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW};
     use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
     use windows::core::w;
 
@@ -87,6 +87,19 @@ mod imp {
             GetMonitorInfoW(monitor, &mut info).as_bool().then_some(())?;
             GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y).ok()?;
             Some((monitor.0 as u64, area(info.rcMonitor), area(info.rcWork), x as f32 / 96.))
+        }
+    }
+
+    /// Whether the taskbar is light, and how many pixels wide an icon by the clock is.
+    pub fn taskbar() -> (bool, u32) {
+        let (mut light, mut len) = (0u32, 4);
+        let key = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+        // SAFETY: Windows writes at most `len` bytes, and only during the call
+        unsafe {
+            // (where the value is missing the taskbar is dark)
+            let _ = RegGetValueW(HKEY_CURRENT_USER, key, w!("SystemUsesLightTheme"), RRF_RT_REG_DWORD, None, Some((&raw mut light).cast()), Some(&mut len));
+            let scale = screen(None).map_or(1., |s| s.3);
+            (light != 0, GetSystemMetricsForDpi(SM_CXSMICON, (scale * 96.).round() as u32).max(16) as u32)
         }
     }
 

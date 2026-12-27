@@ -73,7 +73,7 @@ struct Rustymix {
 impl Global for Rustymix {}
 
 #[cfg(windows)]
-struct Tray(tray_icon::TrayIcon);
+struct Tray(tray_icon::TrayIcon, tray::Look);
 
 #[cfg(windows)]
 impl Global for Tray {}
@@ -128,8 +128,11 @@ fn main() {
         });
 
         #[cfg(windows)]
-        if let Some(t) = tray::create(tx.clone()) {
-            cx.set_global(Tray(t));
+        {
+            let look = platform::taskbar();
+            if let Some(t) = tray::create(tx.clone(), look) {
+                cx.set_global(Tray(t, look));
+            }
         }
 
         // The window is only ever hidden while there is an icon to bring it back (see `open_mixer`), so once it is closed for
@@ -169,12 +172,19 @@ fn main() {
         })
         .detach();
 
-        // the settings go to disk a second after they change, never from the window's thread
+        // the settings go to disk a second after they change, never from the window's thread; the icon follows the taskbar
         let shared = shared.clone();
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 save_if_changed(&shared, cx.background_executor()).await;
+                #[cfg(windows)]
+                cx.update(|cx| {
+                    if cx.has_global::<Tray>() {
+                        let Tray(icon, look) = cx.global_mut::<Tray>();
+                        tray::follow(icon, look);
+                    }
+                });
                 if shared.lock().uninstalled {
                     cx.update(shutdown);
                     return;

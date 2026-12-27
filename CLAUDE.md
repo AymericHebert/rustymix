@@ -43,6 +43,8 @@ The window is small and opens over the tray icon. How it works is in [docs/compa
 - Few sliders. The other numbers are boxes: a click never changes the value, a sideways drag moves on from the value it has.
 - Closing the window always leaves RustyMix by the clock. Only Quit ends it.
 - Apps can be dragged from one group to another.
+- The logo is three thin faders, one with the colour. By the clock it has no tile and follows a light or dark taskbar. `docs/icon.py`
+  draws all of it.
 - For a new look the owner wants to see mockups and choose before anything is built.
 
 ## Checking a change
