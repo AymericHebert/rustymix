@@ -155,7 +155,8 @@ fn placed() -> Vec<String> {
 pub struct Feeder {
     /// What the files say, by device. `None` for no file.
     files: HashMap<String, Option<Settings>>,
-    placed: Vec<String>,
+    /// The devices that have the engine, and whether each is a microphone.
+    placed: Vec<(String, bool)>,
     /// The output and the microphone that were looked at.
     seen: [String; 2],
 }
@@ -166,24 +167,30 @@ impl Feeder {
         let look = look || self.seen.each_ref() != chosen;
         if look {
             self.seen = chosen.map(String::clone);
-            self.placed = placed().iter().map(|g| g.to_ascii_lowercase()).collect();
+            let device = |g: String| (g.to_ascii_lowercase(), endpoint(&g).is_some_and(|(_, mic)| mic));
+            self.placed = placed().into_iter().map(device).collect();
             let health = chosen.map(|d| health(d));
             let mut s = shared.lock();
             s.engine = health;
-            s.engine_on.clone_from(&self.placed);
+            s.engine_on = self.placed.iter().map(|(guid, _)| guid.clone()).collect();
         }
         let mic = place::guid(chosen[1]);
-        let settings = |guid: &String| {
+        let settings = |(guid, is_mic): &(String, bool)| {
             if mic.as_ref() == Some(guid) {
                 // (level and mute are the device's own there)
                 let voice = Voice { volume: 1., muted: false, ..studio.voice.clone() };
                 return Some(Settings { strip: studio.strips[MIC].clone(), voice: Some(voice) });
             }
-            // Every output goes on with its own. A microphone that was chosen before keeps the engine until the next setup, but
-            // not the sound.
-            studio.output(guid).map(|strip| Settings { strip: strip.clone(), voice: None })
+            // A microphone that was chosen before keeps the engine until the next setup, but not the sound.
+            if *is_mic {
+                return None;
+            }
+            // Every output goes on with its own. One that was set up but never chosen since sounds as it would if it were now:
+            // like the one shown (see `Studio::choose_output`).
+            let strip = studio.output(guid).unwrap_or(&studio.headset);
+            Some(Settings { strip: strip.clone(), voice: None })
         };
-        let mut wanted: HashMap<_, _> = self.placed.iter().map(|g| (g.clone(), settings(g))).collect();
+        let mut wanted: HashMap<_, _> = self.placed.iter().map(|d| (d.0.clone(), settings(d))).collect();
         for guid in self.files.keys() {
             wanted.entry(guid.clone()).or_insert(None);
         }
@@ -307,7 +314,9 @@ fn apply(devices: &[String]) -> Done {
         let (_, mic) = endpoint(&guid).ok_or("The device is no longer there")?;
         // (what cannot be used now says nothing about the engine later)
         let usable = use_device(&guid, mic).is_ok();
-        wanted.push((guid, mic, usable));
+        // One that has the engine and is fine is none of this setup's business.
+        let fine = matches!(health(&guid), Health::Waiting | Health::Working(_));
+        wanted.push((guid, mic, usable, fine));
     }
     let placed = placed();
 
@@ -334,7 +343,8 @@ fn apply(devices: &[String]) -> Done {
     audio.end()?;
 
     let mut failed = Ok(());
-    for (guid, mic, usable) in &wanted {
+    // (a kept one may need longer than this to come back, such as a wireless headset, and must not lose the engine for it)
+    for (guid, mic, usable, _) in wanted.iter().filter(|(.., fine)| !fine) {
         while !works(guid, *mic, *usable) {
             let slot = LOCAL_MACHINE.open(note(guid)).and_then(|k| k.get_u32(SLOT)).say("reading the setup")?;
             let audio = Paused::begin()?;
