@@ -286,7 +286,12 @@ impl Lab {
             sleep(2000);
             let sound = ear.listen(1000)?;
             app.kill();
-            let ([level, _], rest) = analyse(&sound, TONES);
+            // (a cable whose ends run at different rates changes the pitch by as much)
+            let pitches = [1., 44.1 / 48., 48. / 44.1].map(|by| (by, analyse(&sound, [TONES[0] * by])));
+            let (by, ([level], rest)) = pitches.into_iter().max_by(|a, b| a.1.0[0].total_cmp(&b.1.0[0])).unwrap();
+            if by != 1. {
+                println!("     heard at {:.0} Hz, rest {rest:.1} dB", TONES[0] * by);
+            }
             if rest <= -55. || last {
                 return Ok(level);
             }
