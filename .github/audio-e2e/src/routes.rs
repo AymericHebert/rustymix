@@ -121,7 +121,7 @@ impl Room {
     fn start(&self, output: Option<&str>) -> Kid {
         if let Some(output) = output {
             let strips = format!(r#"[{{"output":{output:?}}},{{}},{{}},{{}},{{}}]"#);
-            let text = format!(r#"{{"close_to_tray":false,"studio":{{"strips":{strips}}}}}"#);
+            let text = format!(r#"{{"studio":{{"strips":{strips}}}}}"#);
             std::fs::write(self.dir.join("config.json"), text).unwrap();
         }
         let log = std::fs::File::options().create(true).append(true).open(self.dir.join("log.txt")).unwrap();
@@ -129,9 +129,11 @@ impl Room {
         sleep(5000);
         Kid(mixer)
     }
-    /// Closes the window, which ends RustyMix when it does not stay in the notification area.
+    /// Quits RustyMix with the button in its Settings.
     fn close(&mut self, mut mixer: Kid) {
-        let _ = Command::new("taskkill").args(["/pid", &mixer.0.id().to_string()]).stdout(Stdio::null()).status();
+        if let Err(e) = (pane::Pane { mixer: self.mixer.clone() }).quit() {
+            println!("     its window: {e}");
+        }
         for _ in 0..60 {
             if mixer.0.try_wait().unwrap().is_some() {
                 return;

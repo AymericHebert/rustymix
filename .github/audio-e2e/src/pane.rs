@@ -1,0 +1,204 @@
+//! RustyMix's small window, used as a person does: with the mouse, the keyboard and the icon by the clock.
+use crate::*;
+use std::path::PathBuf;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::Shell::{NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
+use windows::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
+
+/// Where things are in the window. A new layout needs new places here.
+pub const EQUALIZER: (i32, i32) = (119, 22);
+const SETTINGS: (i32, i32) = (449, 22);
+/// The button on the card in the middle of the graph. (It is lower with a longer name of the output, but never by more than itself.)
+pub const SET_UP: (i32, i32) = (150, 280);
+/// The light and the word beside it, and the button in the menu that opens there.
+pub const STATUS: (i32, i32) = (460, 68);
+pub const REMOVE: (i32, i32) = (300, 166);
+/// With Settings scrolled to its end.
+const QUIT: (i32, i32) = (454, 401);
+
+pub struct Pane {
+    pub mixer: PathBuf,
+}
+impl Pane {
+    fn window(&self) -> Result<HWND> {
+        unsafe { FindWindowW(None, w!("rustymix")) }
+    }
+    pub fn visible(&self) -> bool {
+        self.window().is_ok_and(|w| unsafe { IsWindowVisible(w).as_bool() })
+    }
+    /// Waits until the window is there or gone.
+    pub fn becomes(&self, visible: bool) -> bool {
+        (0..50).any(|_| {
+            sleep(100);
+            self.visible() == visible
+        })
+    }
+    /// Brings the window up if something took the focus from it, by starting the program once more.
+    pub fn show(&self) -> Result<HWND> {
+        if !self.visible() {
+            let _ = Command::new(&self.mixer).status();
+            println!("     the window came up again: {}", self.becomes(true));
+        }
+        let window = self.window()?;
+        let _ = unsafe { SetForegroundWindow(window) };
+        sleep(500);
+        Ok(window)
+    }
+    pub fn click(&self, (x, y): (i32, i32)) -> Result<()> {
+        let window = self.show()?;
+        let mut at = POINT { x, y };
+        let _ = unsafe { ClientToScreen(window, &mut at) };
+        click_at(at)?;
+        sleep(700);
+        Ok(())
+    }
+    /// Quits with the button in Settings.
+    pub fn quit(&self) -> Result<()> {
+        self.click(SETTINGS)?;
+        self.scroll_down()?;
+        self.click(QUIT)
+    }
+    fn scroll_down(&self) -> Result<()> {
+        let mut at = POINT { x: 250, y: 300 };
+        let _ = unsafe { ClientToScreen(self.show()?, &mut at) };
+        unsafe { SetCursorPos(at.x, at.y)? };
+        sleep(200);
+        for _ in 0..30 {
+            mouse(MOUSEEVENTF_WHEEL, -120);
+            sleep(15);
+        }
+        sleep(500);
+        Ok(())
+    }
+}
+
+fn mouse(flag: MOUSE_EVENT_FLAGS, turn: i32) {
+    let mouse = INPUT_0 { mi: MOUSEINPUT { dwFlags: flag, mouseData: turn as u32, ..Default::default() } };
+    unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: mouse }], size_of::<INPUT>() as i32) };
+}
+fn click_at(at: POINT) -> Result<()> {
+    unsafe { SetCursorPos(at.x, at.y)? };
+    sleep(300);
+    mouse(MOUSEEVENTF_LEFTDOWN, 0);
+    sleep(100);
+    mouse(MOUSEEVENTF_LEFTUP, 0);
+    Ok(())
+}
+fn press(key: VIRTUAL_KEY) {
+    for flags in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
+        let ki = INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() } };
+        unsafe { SendInput(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: ki }], size_of::<INPUT>() as i32) };
+        sleep(50);
+    }
+}
+
+/// Saves what the screen shows.
+fn picture(name: &str) {
+    unsafe {
+        let (w, h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        let screen = GetDC(None);
+        let memory = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, w, h);
+        let before = SelectObject(memory, bitmap.into());
+        let _ = BitBlt(memory, 0, 0, w, h, Some(screen), 0, 0, SRCCOPY);
+        SelectObject(memory, before);
+        let header = BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: h, biPlanes: 1, biBitCount: 24, ..Default::default() };
+        let mut info = BITMAPINFO { bmiHeader: header, ..Default::default() };
+        let mut pixels = vec![0u8; ((w * 3 + 3) / 4 * 4 * h) as usize];
+        GetDIBits(memory, bitmap, 0, h as u32, Some(pixels.as_mut_ptr().cast()), &mut info, DIB_RGB_COLORS);
+        let mut file = b"BM".to_vec();
+        for v in [54 + pixels.len() as u32, 0, 54, 40, w as u32, h as u32, 1 | 24 << 16, 0, pixels.len() as u32, 0, 0, 0, 0] {
+            file.extend(v.to_le_bytes());
+        }
+        file.extend(pixels);
+        std::fs::create_dir_all("pictures").unwrap();
+        std::fs::write(format!("pictures/{name}.bmp"), file).unwrap();
+        let _ = (DeleteObject(bitmap.into()), DeleteDC(memory), ReleaseDC(None, screen));
+    }
+}
+
+/// Where Windows shows RustyMix's icon.
+fn icon() -> Result<RECT> {
+    unsafe {
+        let owner = FindWindowW(w!("tray_icon_app"), None)?;
+        let which = |id| NOTIFYICONIDENTIFIER { cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32, hWnd: owner, uID: id, ..Default::default() };
+        // (the number depends on how many menu items were made before it)
+        (0..30).find_map(|id| Shell_NotifyIconGetRect(&which(id)).ok()).ok_or(Error::empty())
+    }
+}
+
+/// `audio-e2e window path\to\rustymix.exe`: the window opens above the clock and goes away again, every page shows, and Quit ends it.
+/// Saves pictures.
+pub fn run(mixer: &str) -> Result<()> {
+    let mixer = Path::new(mixer).canonicalize().unwrap();
+    let dir = std::env::temp_dir().join("rustymix-window");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut failed = 0;
+    let mut check = |what: &str, ok: bool| {
+        println!("{} {what}", if ok { "ok  " } else { "FAIL" });
+        failed += !ok as usize;
+    };
+    let mut app = Kid(Command::new(&mixer).arg("--tray").env("RUSTYMIX_CONFIG_DIR", &dir).spawn().unwrap());
+    sleep(5000);
+    let pane = Pane { mixer };
+    check("started by the clock, without a window", !pane.visible());
+
+    let icon = icon()?;
+    println!("     the icon is at {icon:?}");
+    let middle = POINT { x: (icon.left + icon.right) / 2, y: (icon.top + icon.bottom) / 2 };
+    let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let _ = unsafe { GetMonitorInfoW(MonitorFromPoint(middle, MONITOR_DEFAULTTONEAREST), &mut screen) };
+    picture("0 before");
+    click_at(middle)?;
+    check("a click on the icon opens it", pane.becomes(true));
+    sleep(3000);
+    let (window, work) = (pane.window()?, screen.rcWork);
+    let mut at = RECT::default();
+    unsafe { GetWindowRect(window, &mut at)? };
+    println!("     it is at {at:?}, and Windows leaves {work:?} free");
+    check("just above the taskbar", at.bottom <= work.bottom && at.bottom >= work.bottom - 30 && at.right <= work.right && at.top >= work.top);
+    check("it has the keyboard", unsafe { GetForegroundWindow() } == window);
+    check("it is not in the taskbar", unsafe { GetWindowLongW(window, GWL_EXSTYLE) } as u32 & WS_EX_TOOLWINDOW.0 != 0);
+    picture("1 Mixer");
+    click_at(middle)?;
+    check("another click on the icon closes it", pane.becomes(false));
+    sleep(1000);
+    check("and it stays closed", !pane.visible());
+
+    click_at(middle)?;
+    check("the icon opens it again", pane.becomes(true));
+    sleep(1000);
+    press(VK_ESCAPE);
+    check("Escape closes it", pane.becomes(false));
+
+    click_at(middle)?;
+    check("the icon opens it again", pane.becomes(true));
+    sleep(1000);
+    click_at(POINT { x: work.left + 250, y: work.top + 20 })?;
+    check("a click elsewhere closes it", pane.becomes(false));
+
+    for (name, x) in [("2 Equalizer", EQUALIZER.0), ("3 Profiles", 203), ("4 Microphone", 293), ("5 Apps", 373), ("6 Settings", SETTINGS.0)] {
+        pane.click((x, 22))?;
+        check(name, pane.visible());
+        picture(name);
+    }
+    pane.scroll_down()?;
+    picture("7 Settings, the end");
+    // (what ending a task politely does, and Alt+F4)
+    unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0))? };
+    check("closing it leaves RustyMix by the clock", pane.becomes(false) && app.0.try_wait().unwrap().is_none());
+    pane.quit()?;
+    let gone = (0..60).any(|_| {
+        sleep(100);
+        app.0.try_wait().unwrap().is_some()
+    });
+    check("Quit ends it", gone);
+    if !gone {
+        picture("8 not ended");
+        app.kill();
+    }
+    assert_eq!(failed, 0, "see FAIL above");
+    Ok(())
+}

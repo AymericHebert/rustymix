@@ -4,10 +4,16 @@
 #[cfg(windows)]
 mod imp {
     use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0, HWND};
-    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOW};
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, IsWindowVisible, ShowWindow, SW_HIDE, SW_SHOW};
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW};
     use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
     use windows::core::w;
+
+    use crate::corner::Area;
 
     const RUN_KEY: windows::core::PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
     const RUN_VALUE: windows::core::PCWSTR = w!("rustymix");
@@ -19,6 +25,8 @@ mod imp {
         unsafe {
             let Ok(event) = CreateEventW(None, false, false, w!(r"Local\rustymix-show")) else { return true };
             if GetLastError() == ERROR_ALREADY_EXISTS {
+                // (only the program the user just started may put a window in front, so it passes that on)
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
                 let _ = SetEvent(event);
                 let _ = CloseHandle(event);
                 return false;
@@ -51,6 +59,37 @@ mod imp {
         }
     }
 
+    pub fn window_visible(hwnd: isize) -> bool {
+        unsafe { IsWindowVisible(HWND(hwnd as *mut _)) }.as_bool()
+    }
+
+    /// Asks for Windows 11's round corners. `false` where windows have none.
+    pub fn round_corners(hwnd: isize) -> bool {
+        let round = DWMWCP_ROUND;
+        // SAFETY: Windows reads one value of that size during the call
+        unsafe {
+            DwmSetWindowAttribute(HWND(hwnd as *mut _), DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), size_of_val(&round) as u32)
+        }
+        .is_ok()
+    }
+
+    /// The screen the icon is on, or the main one: which it is, all of it, the part without the taskbar, and its scale.
+    pub fn screen(icon: Option<Area>) -> Option<(u64, Area, Area, f32)> {
+        let area = |r: RECT| Area { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+        let (at, or) = match icon {
+            Some(i) => (POINT { x: (i.left + i.right) / 2, y: (i.top + i.bottom) / 2 }, MONITOR_DEFAULTTONEAREST),
+            None => (POINT::default(), MONITOR_DEFAULTTOPRIMARY),
+        };
+        unsafe {
+            let monitor = MonitorFromPoint(at, or);
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let (mut x, mut y) = (96, 96);
+            GetMonitorInfoW(monitor, &mut info).as_bool().then_some(())?;
+            GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y).ok()?;
+            Some((monitor.0 as u64, area(info.rcMonitor), area(info.rcWork), x as f32 / 96.))
+        }
+    }
+
     /// Puts this program (as it is now: an update moves it to a new folder, so this is written again at every start) in the
     /// user's Run key, or takes it out.
     pub fn set_start_with_windows(on: bool) -> Result<(), String> {
@@ -80,6 +119,18 @@ mod imp {
     }
 
     pub fn set_window_visible(_hwnd: isize, _visible: bool) {}
+
+    pub fn window_visible(_hwnd: isize) -> bool {
+        true
+    }
+
+    pub fn round_corners(_hwnd: isize) -> bool {
+        false
+    }
+
+    pub fn screen(_icon: Option<crate::corner::Area>) -> Option<(u64, crate::corner::Area, crate::corner::Area, f32)> {
+        None
+    }
 
     pub fn set_start_with_windows(_on: bool) -> Result<(), String> {
         Ok(())
