@@ -17,14 +17,14 @@
 RustyMix is a standalone companion to [rustyfiles](https://github.com/gelenmedya/rustyfiles).
 By default each app keeps its current output. You can select a device for each playback group, adjust the Windows microphone and use ChatMix without installing a driver.
 
-**Channel strips preview** adds:
+It can also shape the sound:
 
 - **An output EQ** for everything your headset or speakers play, with its own settings for each output: ten bands, [AutoEq](https://github.com/jaakkopasanen/AutoEq) headphone downloads, stereo width and smart volume.
 - **Microphone noise cancellation** with RNNoise, a gate, a compressor and an EQ. Discord and games keep using your normal microphone.
 
 Both run inside Windows' own audio engine, with no driver and no virtual cable. Setting them up takes administrator permission once and stops the sound for a few seconds.
 
-See [how it works and its limits](docs/channel-strips.md). Build this branch from source to try the preview.
+See [how it works and its limits](docs/channel-strips.md).
 
 ## Install
 
@@ -37,9 +37,9 @@ When RustyMix appears in the rustyfiles catalog, you can also use **Settings →
 > [!TIP]
 > If you use SteelSeries GG, turn off Sonar while RustyMix is running so both mixers don't adjust the same apps.
 
-## Set up your mix
+RustyMix is not signed, so Windows SmartScreen or Defender may warn about it. Each ZIP comes with a `.sha256` file to check your download against.
 
-The channel strips preview adds these controls to version 0.3.0.
+## Set up your mix
 
 | Task | Where to find it |
 | --- | --- |
