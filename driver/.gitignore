@@ -1,0 +1,6 @@
+/packages/
+/out/
+x64/
+ARM64/
+.vs/
+*.user

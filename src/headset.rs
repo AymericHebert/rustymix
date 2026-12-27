@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use hidapi::{HidApi, HidDevice};
 
-use crate::shared::{Headset, Shared};
+use crate::shared::Shared;
 
 const STEELSERIES: u16 = 0x1038;
 

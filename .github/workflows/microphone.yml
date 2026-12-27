@@ -1,0 +1,42 @@
+name: Virtual microphone
+on:
+  pull_request:
+    paths:
+      - 'driver/**'
+      - '.github/workflows/microphone.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  transport:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined driver/tests/pipe.cpp -o pipe-test && ./pipe-test
+  driver:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+        with:
+          msbuild-architecture: x64
+      - uses: NuGet/setup-nuget@v2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: wdk-${{ runner.os }}-${{ hashFiles('driver/packages.config') }}
+      - run: ./driver/build.ps1
+      - name: Verify unsigned package is rejected before installation
+        shell: pwsh
+        run: |
+          try {
+            ./driver/install-signed.ps1 -Package ./driver/out -SignTool unused -DevCon unused
+            throw 'Unsigned package was accepted'
+          } catch {
+            if ($_.Exception.Message -ne 'A valid Microsoft-signed catalog is required.') { throw }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RustyMixMic-unsigned-x64
+          path: driver/out/
+          if-no-files-found: error

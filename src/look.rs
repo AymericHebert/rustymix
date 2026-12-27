@@ -1,16 +1,14 @@
-//! How rustymix looks: rustyfiles' palette, its accent and its HyperGlass, so the mixer reads as a part of the file
-//! manager. The palette, the accent shades, the glass washes and the reading of rustyfiles' `settings.toml` are taken from
-//! HyperTask (gelenmedya/hypertask, MIT, `src/look/`), which copies them from rustyfiles itself: an add-on is a program of
-//! its own and can't link rustyfiles' crates. Keep them in step when rustyfiles changes its palette.
+//! How RustyMix looks: a solid dark or light window on which every playback group, the microphone and the output have a colour of
+//! their own, the same on every page.
 //!
-//! Light or dark is rustymix's own choice (System, Light, Dark: `model::ThemeChoice`); the accent is the one rustyfiles
-//! wears (the colour chosen in its Settings, else Windows' accent), and the glass looks as rustyfiles' Settings › HyperGlass
-//! says.
+//! Light or dark is RustyMix's own choice (System, Light, Dark: `model::ThemeChoice`). The ring around what the keyboard is on
+//! wears rustyfiles' accent (the colour chosen in its Settings, else Windows' accent). The accent shades and the reading of
+//! rustyfiles' `settings.toml` are taken from HyperTask (gelenmedya/hypertask, MIT, `src/look/`).
 
 use std::path::PathBuf;
 
 use gpui_kit::component::theme::{Theme, ThemeMode};
-use gpui_kit::{App, Hsla, Window, WindowAppearance, WindowBackgroundAppearance, rgb};
+use gpui_kit::{App, Hsla, Window, WindowAppearance, rgb};
 
 use crate::model::Category;
 
@@ -99,167 +97,124 @@ pub fn parse_hex(text: &str) -> Option<u32> {
 
 // ---------------------------------------------------------------- the palette
 
-/// rustyfiles' palette (`crates/rf-app/src/theme.rs`, `Palette::light` and `dark`), the keys rustymix draws with.
+/// What a colour stands for: a playback group, or one of the two devices RustyMix processes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Group(Category),
+    /// The microphone, "Input" in the window.
+    Mic,
+    /// The headset or speakers, "Output" in the window.
+    Out,
+}
+
+/// The colours RustyMix draws with. A tone has a strong colour, for its number and its fader, and a tint, for the card they
+/// stand on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub dark: bool,
-    pub window_bg: Hsla,
-    pub titlebar_bg: Hsla,
-    pub sidebar_bg: Hsla,
-    pub content_bg: Hsla,
-    pub card_bg: Hsla,
-    pub tile_bg: Hsla,
-    pub tile_hover: Hsla,
-    pub border: Hsla,
-    pub divider: Hsla,
-    pub text: Hsla,
-    pub text_secondary: Hsla,
-    pub text_tertiary: Hsla,
+    pub bg: Hsla,
+    /// Text, and whatever is selected or switched on.
+    pub ink: Hsla,
+    pub sub: Hsla,
+    pub panel: Hsla,
+    /// Menus, and an app being dragged: they float over the rest.
+    pub pop: Hsla,
+    /// A button on any surface, and a line between two rows.
+    pub hi: Hsla,
+    /// The empty part of a slider, a switch that is off.
+    pub track: Hsla,
+    /// The sunken part of a card, behind a fader or a graph.
+    pub well: Hsla,
+    /// Text on a strong colour.
+    pub on: Hsla,
+    /// rustyfiles' or Windows' accent: the ring around what the keyboard is on, and selected text.
     pub accent: Hsla,
-    pub accent_text: Hsla,
-    pub hover: Hsla,
-    pub pressed: Hsla,
-    pub selection: Hsla,
-    pub tab_active: Hsla,
     pub danger: Hsla,
 }
 
 impl Palette {
     pub fn light(accent: Option<&AccentShades>) -> Self {
-        let accent = accent.map(|a| a.dark1()).unwrap_or(0x005FB8);
         Self {
             dark: false,
-            window_bg: hexa(0xF3F3F3, 0.30),
-            titlebar_bg: hexa(0xEBEBEB, 0.0),
-            sidebar_bg: hexa(0xFFFFFF, 0.0),
-            content_bg: hexa(0xFFFFFF, 0.50),
-            card_bg: hex(0xF9F9F9),
-            tile_bg: hexa(0xFFFFFF, 0.70),
-            tile_hover: hexa(0xF9F9F9, 0.50),
-            border: hexa(0x000000, 0.07),
-            divider: hexa(0x000000, 0.07),
-            text: hexa(0x000000, 0.90),
-            text_secondary: hexa(0x000000, 0.62),
-            text_tertiary: hexa(0x000000, 0.45),
-            accent: hex(accent),
-            accent_text: hex(0xFFFFFF),
-            hover: hexa(0x000000, 0.04),
-            pressed: hexa(0x000000, 0.07),
-            selection: hexa(0x000000, 0.06),
-            tab_active: hexa(0xFFFFFF, 0.70),
-            danger: hex(0xC42B1C),
+            bg: hex(0xF3F1F7),
+            ink: hex(0x17141F),
+            sub: hex(0x57526A),
+            panel: hex(0xFFFFFF),
+            pop: hex(0xFFFFFF),
+            hi: hexa(0x17141F, 0.09),
+            track: hexa(0x17141F, 0.16),
+            well: hexa(0x17141F, 0.07),
+            on: hex(0xFFFFFF),
+            accent: hex(accent.map(|a| a.dark1()).unwrap_or(0x005FB8)),
+            danger: hex(0xB3203A),
         }
     }
 
     pub fn dark(accent: Option<&AccentShades>) -> Self {
-        let accent = accent.map(|a| a.light2()).unwrap_or(0x60CDFF);
         Self {
             dark: true,
-            window_bg: hexa(0x202020, 0.40),
-            titlebar_bg: hexa(0x1C1C1C, 0.0),
-            sidebar_bg: hexa(0x000000, 0.0),
-            content_bg: hexa(0x141414, 0.45),
-            card_bg: hex(0x2C2C2C),
-            tile_bg: hexa(0xFFFFFF, 0.0512),
-            tile_hover: hexa(0xFFFFFF, 0.0837),
-            border: hexa(0xFFFFFF, 0.08),
-            divider: hexa(0xFFFFFF, 0.07),
-            text: hexa(0xFFFFFF, 0.94),
-            text_secondary: hexa(0xFFFFFF, 0.70),
-            text_tertiary: hexa(0xFFFFFF, 0.46),
-            accent: hex(accent),
-            // Fluent: text on a light accent fill is dark
-            accent_text: hexa(0x000000, 0.90),
-            hover: hexa(0xFFFFFF, 0.06),
-            pressed: hexa(0xFFFFFF, 0.10),
-            selection: hexa(0xFFFFFF, 0.085),
-            tab_active: hexa(0xFFFFFF, 0.06),
-            danger: hex(0xFF99A4),
+            bg: hex(0x141219),
+            ink: hex(0xFFFFFF),
+            sub: hex(0xBCB8C8),
+            panel: hex(0x1F1C27),
+            pop: hex(0x2F2B3A),
+            hi: hexa(0xFFFFFF, 0.13),
+            track: hexa(0xFFFFFF, 0.17),
+            well: hexa(0x000000, 0.24),
+            on: hex(0x141219),
+            accent: hex(accent.map(|a| a.light2()).unwrap_or(0x60CDFF)),
+            danger: hex(0xFF8B97),
         }
     }
 
-    /// A category's own colour, brighter on dark and deeper on light, so each reads at 4.5:1 or more on its tile.
-    pub fn category(&self, c: Category) -> Hsla {
-        let (dark, light) = match c {
-            Category::Game => (0xFF9F5A, 0xB4470F),
-            Category::Chat => (0x60CDFF, 0x0B6AA2),
-            Category::Media => (0xC9A2FF, 0x6D3FD0),
-            Category::Aux => (0x7FE0A0, 0x1E7A3E),
+    /// The strong colour of a tone, brighter on dark and deeper on light, so its text reads at 4.5:1 or more on its tint.
+    pub fn color(&self, t: Tone) -> Hsla {
+        let (dark, light) = match t {
+            Tone::Group(Category::Game) => (0xFF8159, 0xC4431A),
+            Tone::Group(Category::Chat) => (0x5FB0FF, 0x1763BD),
+            Tone::Group(Category::Media) => (0xB596FF, 0x6D3FD0),
+            Tone::Group(Category::Aux) => (0x52D39A, 0x0A7650),
+            Tone::Mic => (0xFF7FB0, 0xBF2A67),
+            Tone::Out => (0x3FDDE6, 0x006A74),
         };
         hex(if self.dark { dark } else { light })
     }
 
-    /// A category's colour as a soft fill (its icon's square, a muted button).
-    pub fn category_soft(&self, c: Category) -> Hsla {
-        Hsla { a: if self.dark { 0.15 } else { 0.12 }, ..self.category(c) }
+    pub fn tint(&self, t: Tone) -> Hsla {
+        let (dark, light) = match t {
+            Tone::Group(Category::Game) => (0x40201A, 0xFFE0D5),
+            Tone::Group(Category::Chat) => (0x152C49, 0xD8E9FC),
+            Tone::Group(Category::Media) => (0x2D214C, 0xE7DEFC),
+            Tone::Group(Category::Aux) => (0x13372A, 0xD3F1E3),
+            Tone::Mic => (0x451A30, 0xFDDBE8),
+            Tone::Out => (0x0E353A, 0xCBF1F4),
+        };
+        hex(if self.dark { dark } else { light })
     }
 
-    /// The empty part of a slider or meter.
-    pub fn track(&self) -> Hsla {
-        Hsla { a: if self.dark { 0.14 } else { 0.12 }, ..self.text }
+    /// The tint while an app is held over the card.
+    pub fn lit(&self, t: Tone) -> Hsla {
+        self.tint(t).blend(self.color(t).opacity(0.2))
     }
 
-    /// The bright line along the top edge of a piece of glass (rustyfiles' rim light).
-    pub fn rim(&self) -> Hsla {
-        if self.dark { hexa(0xFFFFFF, 0.10) } else { hexa(0xFFFFFF, 0.85) }
-    }
-
-    /// Battery and "connected" green.
+    /// Connected and working.
     pub fn ok(&self) -> Hsla {
-        hex(if self.dark { 0x6CCB8A } else { 0x0F7B0F })
+        self.color(Tone::Group(Category::Aux))
     }
 }
 
-/// rustyfiles' surface wash over HyperGlass (`theme::glass_washes` there): the window and content alphas for a surface value
-/// 0-100. 50 is dark 0.18 / 0.22, light 0.20 / 0.35; 0 no veil; 100 the strength made for Mica.
-pub fn glass_washes(dark: bool, surface: u8) -> (f32, f32) {
-    let ((w50, c50), (w100, c100)) = if dark { ((0.18, 0.22), (0.40, 0.45)) } else { ((0.20, 0.35), (0.30, 0.50)) };
-    let v = f32::from(surface.min(100));
-    let lerp = |a: f32, b: f32, t: f32| a * (1.0 - t) + b * t;
-    if v <= 50.0 {
-        let t = v / 50.0;
-        (lerp(0.0, w50, t), lerp(0.0, c50, t))
-    } else {
-        let t = (v - 50.0) / 50.0;
-        (lerp(w50, w100, t), lerp(c50, c100, t))
-    }
+/// The one button that cannot be undone, the same in both themes, with white text.
+pub fn warning() -> Hsla {
+    hex(0xD6304A)
 }
 
 // ---------------------------------------------------------------- what rustyfiles says
 
-/// rustyfiles' own HyperGlass defaults (frost, tint, refraction, saturation, surface), for keys its settings don't have.
-pub const HG_DEFAULT: [u8; 5] = [52, 50, 67, 62, 50];
-
-/// What rustymix follows of rustyfiles' `settings.toml`: never written, rustyfiles owns that file.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RfLook {
-    /// The user's own accent as 0xRRGGBB; `None` means Windows' accent.
-    pub accent: Option<u32>,
-    /// Settings › HyperGlass, 0-100 each: frost, tint, refraction, saturation, surface wash.
-    pub hg: [u8; 5],
-    pub hg_freeze_behind: bool,
-}
-
-impl Default for RfLook {
-    fn default() -> Self {
-        RfLook { accent: None, hg: HG_DEFAULT, hg_freeze_behind: false }
-    }
-}
-
-/// Key by key, so a value a newer rustyfiles writes that this one doesn't know falls back to its default alone.
-pub fn parse_settings(text: &str) -> Result<RfLook, String> {
+/// The user's own accent in rustyfiles' `settings.toml`, as 0xRRGGBB; `None` means Windows' accent. That file is never
+/// written, rustyfiles owns it.
+pub fn parse_accent(text: &str) -> Result<Option<u32>, String> {
     let table: toml::Table = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
-    let mut hg = HG_DEFAULT;
-    for (slot, key) in hg.iter_mut().zip(["hg_frost", "hg_tint", "hg_refraction", "hg_saturation", "hg_surface"]) {
-        if let Some(v) = table.get(key).and_then(|v| v.as_integer()) {
-            *slot = v.clamp(0, 100) as u8;
-        }
-    }
-    Ok(RfLook {
-        accent: table.get("accent_color").and_then(|v| v.as_str()).and_then(parse_hex),
-        hg,
-        hg_freeze_behind: table.get("hg_freeze_behind").and_then(|v| v.as_bool()).unwrap_or(false),
-    })
+    Ok(table.get("accent_color").and_then(|v| v.as_str()).and_then(parse_hex))
 }
 
 /// rustyfiles' settings folder: `RUSTYFILES_CONFIG_DIR` when set (its test copies), else `%APPDATA%\rustyfiles`.
@@ -273,17 +228,18 @@ fn rustyfiles_dir() -> Option<PathBuf> {
 /// Everything read from the disk and the registry for the look.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sources {
-    pub rf: RfLook,
+    /// The accent chosen in rustyfiles' Settings, as 0xRRGGBB.
+    pub accent: Option<u32>,
     pub windows_accent: Option<AccentShades>,
 }
 
 /// Reads rustyfiles' settings and Windows' accent. Blocking (a small file, one registry value): off the window's thread.
 pub fn read_sources() -> Sources {
-    let rf = rustyfiles_dir()
+    let accent = rustyfiles_dir()
         .and_then(|d| std::fs::read_to_string(d.join("settings.toml")).ok())
-        .and_then(|t| parse_settings(&t).map_err(|e| log::warn!("rustyfiles' settings.toml: {e}")).ok())
-        .unwrap_or_default();
-    Sources { rf, windows_accent: windows_accent() }
+        .and_then(|t| parse_accent(&t).map_err(|e| log::warn!("rustyfiles' settings.toml: {e}")).ok())
+        .flatten();
+    Sources { accent, windows_accent: windows_accent() }
 }
 
 #[cfg(windows)]
@@ -308,98 +264,66 @@ fn windows_accent() -> Option<AccentShades> {
 
 // ---------------------------------------------------------------- putting it on
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Look {
-    pub palette: Palette,
-    /// The window's material while there is no glass (starting, failed, or not Windows).
-    pub material: WindowBackgroundAppearance,
-}
-
 pub fn is_dark(appearance: WindowAppearance) -> bool {
     matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark)
 }
 
-/// The look for `dark`: rustyfiles' palette with its accent, over Mica.
-pub fn resolve(s: &Sources, dark: bool) -> Look {
-    let own = s.rf.accent.map(from_color);
+/// The palette for `dark`, with the accent.
+pub fn resolve(s: &Sources, dark: bool) -> Palette {
+    let own = s.accent.map(from_color);
     let accent = own.as_ref().or(s.windows_accent.as_ref());
-    let mut palette = if dark { Palette::dark(accent) } else { Palette::light(accent) };
-    if !cfg!(windows) {
-        // no Mica and no glass to show through: Windows 11's plain window colour, as rustyfiles' "Solid" material
-        palette.window_bg = if dark { hex(0x202020) } else { hex(0xF3F3F3) };
-        return Look { palette, material: WindowBackgroundAppearance::Opaque };
-    }
-    Look { palette, material: WindowBackgroundAppearance::MicaBackdrop }
+    if dark { Palette::dark(accent) } else { Palette::light(accent) }
 }
 
-/// A fully opaque window when HyperGlass is disabled. Do not leave Mica active: it is translucent itself.
-pub fn opaque(mut look: Look) -> Look {
-    look.palette.window_bg.a = 1.0;
-    look.palette.titlebar_bg.a = 1.0;
-    look.palette.sidebar_bg.a = 1.0;
-    look.palette.content_bg.a = 1.0;
-    look.material = WindowBackgroundAppearance::Opaque;
-    look
-}
-
-/// The look while HyperGlass runs behind the window: the washes at rustyfiles' surface strength, the side and title bars
-/// clear, and the window itself transparent so the glass shows through.
-pub fn over_glass(mut look: Look, surface: u8) -> Look {
-    let p = &mut look.palette;
-    let (w, c) = glass_washes(p.dark, surface);
-    p.window_bg.a = w;
-    p.content_bg.a = c;
-    p.sidebar_bg.a = 0.0;
-    p.titlebar_bg.a = 0.0;
-    look.material = WindowBackgroundAppearance::Transparent;
-    look
-}
-
-/// Puts a look on the window and on gpui-kit's own components (the sliders, the switches, the tooltips).
-pub fn apply(look: &Look, window: &mut Window, cx: &mut App) {
-    let p = look.palette;
+/// Puts a palette on the window and on gpui-kit's own components (the sliders, the switches, the tooltips).
+pub fn apply(p: &Palette, window: &mut Window, cx: &mut App) {
+    let p = *p;
     // switching the mode loads gpui-kit's theme for it, so the colours go on in a second step
     Theme::change(if p.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     Theme::update(cx, |t| {
         let c = &mut t.colors;
-        c.background = p.window_bg;
-        c.foreground = p.text;
-        c.muted = p.tile_bg;
-        c.muted_foreground = p.text_secondary;
-        c.border = p.border;
-        c.input = p.border;
+        c.background = p.bg;
+        c.foreground = p.ink;
+        c.muted = p.hi;
+        c.muted_foreground = p.sub;
+        c.border = p.hi;
+        c.input = p.hi;
         c.ring = p.accent;
-        c.primary = p.accent;
-        c.primary_foreground = p.accent_text;
+        c.caret = p.ink;
+        c.primary = p.ink;
+        c.primary_foreground = p.bg;
         c.danger = p.danger;
-        c.secondary = p.tile_bg;
-        c.secondary_hover = p.tile_hover;
-        c.accent = p.hover;
-        c.accent_foreground = p.text;
-        c.list_hover = p.hover;
-        c.list_active = p.selection;
-        c.selection = p.selection;
-        c.title_bar = p.titlebar_bg;
-        c.title_bar_border = p.divider;
-        c.sidebar = p.sidebar_bg;
-        // menus and tooltips float over other content: opaque, or their text sits on whatever is behind
-        c.popover = Hsla { a: 1.0, ..p.card_bg };
-        if let Some(font) = ui_font() {
-            t.font_family = font.into();
-        }
+        c.secondary = p.panel;
+        c.secondary_hover = p.hi;
+        c.accent = p.hi;
+        c.accent_foreground = p.ink;
+        c.list_hover = p.hi;
+        c.list_active = p.hi;
+        c.selection = p.accent.opacity(0.35);
+        c.title_bar = p.bg;
+        c.title_bar_border = p.bg;
+        c.sidebar = p.bg;
+        c.popover = p.pop;
+        t.font_family = FONT.into();
         t.font_size = gpui_kit::px(16.0);
     });
     window.set_rem_size(gpui_kit::px(16.0));
-    window.set_background_appearance(look.material);
 }
 
-/// Windows 11's Segoe UI Variable where it is installed, as rustyfiles writes by default.
-fn ui_font() -> Option<&'static str> {
-    static SEGOE_VARIABLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        let windir = std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into());
-        std::path::Path::new(&windir).join(r"Fonts\SegUIVar.ttf").exists()
-    });
-    SEGOE_VARIABLE.then_some("Segoe UI Variable Text")
+/// Figtree (SIL Open Font License, `assets/fonts/OFL.txt`), carried in the program so that it looks the same on every PC.
+pub const FONT: &str = "Figtree";
+
+/// Once, before the first window.
+pub fn load_font(cx: &App) {
+    let weights: [&[u8]; 3] = [
+        include_bytes!("../assets/fonts/Figtree_400Regular.ttf"),
+        include_bytes!("../assets/fonts/Figtree_600SemiBold.ttf"),
+        include_bytes!("../assets/fonts/Figtree_700Bold.ttf"),
+    ];
+    // (without it the system's own font takes over)
+    if let Err(e) = cx.text_system().add_fonts(weights.map(Into::into).to_vec()) {
+        log::warn!("the font did not load: {e:#}");
+    }
 }
 
 #[cfg(test)]
@@ -417,10 +341,10 @@ mod tests {
 
     #[test]
     fn rustyfiles_own_accent_beats_windows() {
-        let s = Sources { rf: RfLook { accent: Some(0xFF8800), ..RfLook::default() }, windows_accent: Some(from_color(0x00FF00)) };
-        assert_eq!(resolve(&s, true).palette.accent, hex(from_color(0xFF8800).light2()));
-        let s = Sources { rf: RfLook::default(), windows_accent: Some(from_color(0x00FF00)) };
-        assert_eq!(resolve(&s, false).palette.accent, hex(from_color(0x00FF00).dark1()));
+        let s = Sources { accent: Some(0xFF8800), windows_accent: Some(from_color(0x00FF00)) };
+        assert_eq!(resolve(&s, true).accent, hex(from_color(0xFF8800).light2()));
+        let s = Sources { accent: None, windows_accent: Some(from_color(0x00FF00)) };
+        assert_eq!(resolve(&s, false).accent, hex(from_color(0x00FF00).dark1()));
     }
 
     #[test]
@@ -441,52 +365,70 @@ mod tests {
     }
 
     #[test]
-    fn rustyfiles_settings_give_the_accent_and_the_glass() {
-        let l = parse_settings("accent_color = \"#FF8800\"\nhg_frost = 37\nhg_surface = 148\nhg_tint = \"x\"\nhg_freeze_behind = true\nother = 1").unwrap();
-        assert_eq!(l.accent, Some(0xFF8800));
-        assert_eq!(l.hg, [37, 50, 67, 62, 100]);
-        assert!(l.hg_freeze_behind);
-        assert_eq!(parse_settings("").unwrap(), RfLook::default());
-        assert!(parse_settings("theme = \"dark").is_err());
+    fn rustyfiles_settings_give_the_accent() {
+        assert_eq!(parse_accent("accent_color = \"#FF8800\"\nhg_frost = 37\nother = 1").unwrap(), Some(0xFF8800));
+        assert_eq!(parse_accent("").unwrap(), None);
+        assert!(parse_accent("theme = \"dark").is_err());
     }
 
     #[test]
-    fn glass_washes_match_rustyfiles() {
-        assert_eq!(glass_washes(true, 50), (0.18, 0.22));
-        assert_eq!(glass_washes(false, 0), (0.0, 0.0));
-        assert_eq!(glass_washes(true, 100), (0.40, 0.45));
-        let g = over_glass(resolve(&Sources::default(), true), 50);
-        assert_eq!(g.material, WindowBackgroundAppearance::Transparent);
-        assert_eq!(g.palette.sidebar_bg.a, 0.0);
-    }
-
-    #[test]
-    fn disabling_glass_makes_the_window_fully_opaque() {
-        let solid = opaque(resolve(&Sources::default(), false));
-        assert_eq!(solid.material, WindowBackgroundAppearance::Opaque);
-        assert_eq!(solid.palette.window_bg.a, 1.0);
-        assert_eq!(solid.palette.titlebar_bg.a, 1.0);
-        assert_eq!(solid.palette.sidebar_bg.a, 1.0);
-        assert_eq!(solid.palette.content_bg.a, 1.0);
-    }
-
-    #[test]
-    fn floating_cards_are_opaque_and_follow_the_theme() {
+    fn the_window_and_floating_cards_are_solid_and_follow_the_theme() {
         for dark in [true, false] {
-            let base = resolve(&Sources::default(), dark);
-            for look in [base, opaque(base), over_glass(base, 50)] {
-                let card = look.palette.card_bg;
-                assert_eq!(card.a, 1.0);
-                assert_eq!(card.l < 0.5, dark);
+            let p = resolve(&Sources::default(), dark);
+            for c in [p.bg, p.panel, p.pop].into_iter().chain(TONES.map(|t| p.tint(t))) {
+                assert_eq!(c.a, 1.0);
+                assert_eq!(c.l < 0.5, dark);
             }
         }
     }
 
+    const TONES: [Tone; 6] = [
+        Tone::Group(Category::Game),
+        Tone::Group(Category::Chat),
+        Tone::Group(Category::Media),
+        Tone::Group(Category::Aux),
+        Tone::Mic,
+        Tone::Out,
+    ];
+
+    /// WCAG's contrast between two solid colours.
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let light = |c: Hsla| {
+            let c = c.to_rgb();
+            let part = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b)
+        };
+        let (a, b) = (light(a), light(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
     #[test]
-    fn category_colours_differ_by_theme() {
+    fn text_reads_on_every_surface_in_both_themes() {
+        for dark in [true, false] {
+            let p = resolve(&Sources::default(), dark);
+            for back in [p.bg, p.panel, p.pop].into_iter().chain(TONES.map(|t| p.tint(t))) {
+                for text in [p.ink, p.sub] {
+                    assert!(contrast(text, back) >= 4.5, "dark {dark}: {text:?} on {back:?}");
+                }
+                assert!(contrast(p.ink, back.blend(p.hi)) >= 4.5);
+            }
+            assert!(contrast(p.danger, p.bg) >= 4.5 && contrast(p.danger, p.panel) >= 4.5);
+            for t in TONES {
+                assert!(contrast(p.color(t), p.tint(t)) >= 4., "dark {dark}: {t:?} on its card");
+                assert!(contrast(p.on, p.color(t)) >= 4.5, "dark {dark}: text on {t:?}");
+            }
+        }
+        assert!(contrast(hex(0xFFFFFF), warning()) >= 4.5);
+    }
+
+    #[test]
+    fn the_colours_tell_the_parts_apart_and_differ_by_theme() {
         let (d, l) = (Palette::dark(None), Palette::light(None));
-        for c in Category::ALL {
-            assert_ne!(d.category(c), l.category(c));
+        for (i, a) in TONES.into_iter().enumerate() {
+            assert_ne!(d.color(a), l.color(a));
+            for b in &TONES[i + 1..] {
+                assert!(d.color(a) != d.color(*b) && l.color(a) != l.color(*b));
+            }
         }
     }
 }

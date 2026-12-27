@@ -1,3 +1,6 @@
+[workspace]
+members = ["sound", "engine"]
+
 [package]
 name = "rustymix"
 version = "0.3.0"
@@ -8,32 +11,40 @@ repository = "https://github.com/AymericHebert/rustymix"
 publish = false
 
 [dependencies]
+rustymix-sound = { path = "sound" }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 gpui-kit = "1.0.0"
-# the window's own handle, for HyperGlass
+# the window's own handle, to hide it in the tray
 raw-window-handle = "0.6"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# reads rustyfiles' settings.toml (its accent and HyperGlass look)
+# reads rustyfiles' settings.toml (its accent)
 toml = "0.8"
 dirs = "6"
 log = "0.4"
 env_logger = "0.11"
 
 [target.'cfg(windows)'.dependencies]
-# HyperGlass: rustyfiles' live glass engine (no GPUI in it), the same rev HyperTask uses
-rf-glass = { git = "https://github.com/gelenmedya/rustyfiles", rev = "c9cc4c8a2d257e91e01d15694f2770c3b33ed28c" }
 hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
 tray-icon = "0.28"
+windows-registry = "0.6"
+windows-core = "0.62"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Media_Audio",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_System_WinRT",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_System_Variant",
     "Win32_Media_Audio_Endpoints",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Threading",
     "Win32_System_Registry",
-    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Services",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
@@ -50,6 +61,11 @@ lto = "thin"
 codegen-units = 4
 panic = "abort"
 strip = true
+
+# The part that runs inside Windows' audio engine. There a panic has to stop at the edge of our code, so it must unwind.
+[profile.engine]
+inherits = "release"
+panic = "unwind"
 
 [patch.crates-io]
 # Keep GPUI and its component compatibility layer on the same rustyfiles revision.
