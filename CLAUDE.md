@@ -4,15 +4,15 @@ A free, lightweight audio mixer for Windows, made to replace SteelSeries Sonar. 
 GPUI (gpui-kit on the `rf-gpui` fork). Game, Chat, Media and Aux each have a volume and an output, each output has its own EQ,
 and the microphone gets noise cancellation.
 
-The next piece of work, a small window over the tray icon, is described in [docs/compact-window.md](docs/compact-window.md).
+The window is small and opens over the tray icon. How it works is in [docs/compact-window.md](docs/compact-window.md).
 
 ## Where things are
 
 | Path | What |
 | --- | --- |
-| `src/window.rs`, `src/window/` | The window: mixer, apps, headset and settings in `window.rs`; equalizer, microphone and profiles in `studio_ui.rs`; shared controls in `parts.rs` |
-| `src/look.rs` | Colours, accent, font |
-| `src/main.rs`, `src/tray.rs`, `src/platform.rs` | Start, opening and closing the window, tray icon, what only Windows has |
+| `src/window.rs`, `src/window/` | The window: mixer, apps and settings in `window.rs`; equalizer, microphone and profiles in `studio_ui.rs`; shared controls in `parts.rs` |
+| `src/look.rs`, `src/glass.rs` | Colours, accent, font; HyperGlass behind the window |
+| `src/main.rs`, `src/corner.rs`, `src/tray.rs`, `src/platform.rs` | Start, opening and closing the window, where it goes on the screen, tray icon, what only Windows has |
 | `src/model.rs`, `src/shared.rs` | Settings (`Config`), and the state shared between the window and the audio thread |
 | `src/audio.rs`, `src/audio/policy.rs` | Volumes, and which output each app plays on |
 | `src/studio.rs`, `src/setup.rs` | EQ and microphone settings, and putting the engine on a device |
@@ -38,13 +38,16 @@ The next piece of work, a small window over the tray icon, is described in [docs
 - "Output" and "Input" are the names, not "Headset" and "Microphone EQ". Output is turquoise.
 - Game, Chat, Media and Aux have no EQ of their own.
 - Every output keeps its own EQ.
-- The theme choice is a simple row, not cards. A switch sits right beside its text, also in a wide window.
+- The theme choice is a simple row, not cards. The switches of a page stand in one column, just after its longest text.
+- The tabs are Mixer, Equalizer, Profiles, Microphone, Apps, Settings. The headset is in Settings.
+- Few sliders. The other numbers are boxes: a click never changes the value, a sideways drag moves on from the value it has.
+- Closing the window always leaves RustyMix by the clock. Only Quit ends it.
 - Apps can be dragged from one group to another.
 - For a new look the owner wants to see mockups and choose before anything is built.
 
 ## Checking a change
 
-On Linux (needs `mingw-w64 libasound2-dev xvfb xdotool imagemagick` and `rustup target add x86_64-pc-windows-gnu`):
+On Linux (needs `mingw-w64 libasound2-dev xvfb xdotool imagemagick mesa-vulkan-drivers` and `rustup target add x86_64-pc-windows-gnu`):
 
 ```bash
 cargo test --workspace
@@ -56,7 +59,7 @@ The window runs on Linux with made-up apps and devices, which is enough to look 
 
 ```bash
 cargo build
-Xvfb :7 -screen 0 1280x800x24 &
+Xvfb :7 -screen 0 560x540x24 &
 DISPLAY=:7 RUSTYMIX_CONFIG_DIR=$(mktemp -d) RUSTYMIX_DEMO_ENGINE=1 ./target/debug/rustymix &
 sleep 5; DISPLAY=:7 import -window root window.png
 ```
@@ -65,8 +68,9 @@ sleep 5; DISPLAY=:7 import -window root window.png
 
 GitHub's Windows PCs do the rest:
 
-- `ci.yml`: tests, clippy, the x64 and Arm builds, and a picture of the window. It runs on pull requests and on `main`, and can be
+- `ci.yml`: tests, clippy, the x64 and Arm builds, and the window used with the mouse (`.github/audio-e2e/src/pane.rs`), with pictures
+  of every page. It runs on pull requests and on `main`, and can be
   started by hand on a branch. The artifact `rustymix-x64` is a build the owner can try.
-- `audio.yml`: sets the engine up and measures the sound. It clicks at fixed places in the window, see `click` in
-  `.github/audio-e2e/src/main.rs`, so a new layout needs new places there.
+- `audio.yml`: sets the engine up and measures the sound. The tests click at fixed places in the window, see
+  the top of `.github/audio-e2e/src/pane.rs`, so a new layout needs new places there.
 - `routes.yml`: apps move to another output and back.

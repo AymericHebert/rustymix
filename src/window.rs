@@ -693,6 +693,11 @@ impl MixerWindow {
         let list = floating(p)
             .id("menu")
             .track_focus(&self.menu_focus)
+            .on_key_down(|e, window, cx| match e.keystroke.key.as_str() {
+                "down" => window.focus_next(cx),
+                "up" => window.focus_prev(cx),
+                _ => {}
+            })
             .occlude()
             .w(px(wide))
             .p(px(5.))

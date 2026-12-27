@@ -32,6 +32,8 @@ See [how it works and its limits](docs/channel-strips.md).
 2. Extract the ZIP to a folder you want to keep. Run **rustymix.exe**.
 3. Start playing audio in an app to see it in the mixer.
 
+The window opens just above the icon by the clock. Click the icon to open or close it; Escape or a click elsewhere closes it too. If you don't see the icon, look under **^** and drag it onto the taskbar.
+
 When RustyMix appears in the rustyfiles catalog, you can also use **Settings → Add-ons → RustyMix → Install**, then **Open**.
 
 > [!TIP]
@@ -43,26 +45,27 @@ RustyMix is not signed, so Windows SmartScreen or Defender may warn about it. Ea
 
 | Task | Where to find it |
 | --- | --- |
-| Select an output | Click the device in Game, Chat, Media or Aux. With **Windows default**, the apps follow the output you choose in Windows, also after you quit. |
-| Tune your headset | Open **Equalizer → Output** and click **Set up output EQ** once. Then drag a bar in the graph up or down. |
-| Find headphone EQ | Open **Profiles → Online**, search for your headphones and click **Download**, then **Apply to Output**. |
+| Select an output | In **Mixer**, click Game, Chat, Media or Aux and choose its **Output** below. With **Windows default**, the apps follow the output you choose in Windows, also after you quit. |
+| Tune your headset | Open **Equalizer → Output** and click **Set up output EQ** once. Then drag a bar in the graph up or down. For exact values, pull a box such as **Gain** sideways, or use the arrow keys on it. |
+| Find headphone EQ | Open **Profiles → Online**, search for your headphones and click **Download**, then **Apply**. |
 | Clean up the mic | Open **Microphone** and click **Set up the microphone** once. |
-| Group apps | In **Mixer**, drag an app into **Game**, **Chat**, **Media** or **Aux**. |
+| Group apps | In **Mixer**, drag an app from under the sliders onto **Game**, **Chat**, **Media** or **Aux**. In **Apps**, choose its group from the list. |
 | Adjust volume | Use a group slider to adjust several apps together. Each app keeps its own relative level. |
-| Balance game and voice | Drag **ChatMix** toward the side you want to hear more clearly. Center it to restore both groups to their set levels. |
+| Balance game and voice | Drag the **Game – Chat** slider toward the side you want to hear more clearly. Center it to restore both groups to their set levels. |
 | Find an app | In **Apps**, search by name or executable and filter by playback, visibility or group. Add an executable such as `game.exe` before it starts. |
-| Hide and mute | Turn on **Hidden** in **Apps**. Use the **Hidden** filter to bring the app back with its saved volume, even after it closes. |
+| Hide and mute | Click the eye beside an app in **Apps**. Use the **Hidden** filter to bring the app back with its saved volume, even after it closes. |
 
-**Example** — Put Discord in Chat and your game in Game. Move ChatMix toward Chat to lower the game while keeping your teammates at their current volume. Media and Aux stay unchanged unless you enable those options in **Headset**.
+**Example** — Put Discord in Chat and your game in Game. Move the Game – Chat slider toward Chat to lower the game while keeping your teammates at their current volume. Media and Aux stay unchanged unless you turn those on in **Settings**.
 
 ### Optional SteelSeries wheel
 
-Enable **Headset → Use the SteelSeries ChatMix wheel** for an Arctis 7+, 7P+, 7X+ or 7+ Destiny receiver. The on-screen slider takes over when the wheel is disabled or the receiver is disconnected.
+Turn on **Settings → Use the SteelSeries ChatMix wheel** for an Arctis 7+, 7P+, 7X+ or 7+ Destiny receiver. The on-screen slider takes over when the wheel is disabled or the receiver is disconnected.
 
 ### Settings and background audio
 
-- Choose **System**, **Light** or **Dark**. The mark around what the keyboard is on follows the rustyfiles accent when available, otherwise Windows’ own.
-- **Close to tray** keeps the mix active after you close the window. Use **Quit** to give every open app its own volume back, including hidden ones, and every app its own output.
+- Choose **System**, **Light** or **Dark**. The accent colour follows rustyfiles when available, otherwise Windows.
+- **HyperGlass** puts rustyfiles' glass behind the window. It is part of RustyMix, so there is nothing to install. On a PC that cannot draw it, the window stays plain and Settings says why.
+- The mix stays active while the window is closed. Use **Quit**, in Settings or in the icon's menu, to give every open app its own volume back, including hidden ones, and every app its own output.
 - Settings and app assignments are saved in `%APPDATA%\rustymix\config.json`.
 
 ## Uninstall
@@ -104,4 +107,4 @@ The executable is written to `target\release\rustymix.exe`. See the [release gui
 
 ## License and credits
 
-Released under the [MIT license](LICENSE). The audio engine and its setup are adapted from [rustyeq](https://github.com/gelenmedya/rustyeq) by Özer Güzel. The window styling uses code from [HyperTask](https://github.com/gelenmedya/hypertask) and [rustyfiles](https://github.com/gelenmedya/rustyfiles). The letters are [Figtree](https://github.com/erikdkennedy/figtree), under the [SIL Open Font License](assets/fonts/OFL.txt). The SteelSeries receiver protocol is documented by [HeadsetControl](https://github.com/Sapd/HeadsetControl).
+Released under the [MIT license](LICENSE). The audio engine and its setup are adapted from [rustyeq](https://github.com/gelenmedya/rustyeq) by Özer Güzel. The window styling uses code from [HyperTask](https://github.com/gelenmedya/hypertask) and [rustyfiles](https://github.com/gelenmedya/rustyfiles), and HyperGlass is rustyfiles' own glass engine. The font in builds for Linux is [Figtree](https://github.com/erikdkennedy/figtree), under the [SIL Open Font License](assets/fonts/OFL.txt). The SteelSeries receiver protocol is documented by [HeadsetControl](https://github.com/Sapd/HeadsetControl).
