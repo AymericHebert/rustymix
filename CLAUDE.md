@@ -1,0 +1,72 @@
+# RustyMix
+
+A free, lightweight audio mixer for Windows, made to replace SteelSeries Sonar. One `rustymix.exe`, written in Rust with
+GPUI (gpui-kit on the `rf-gpui` fork). Game, Chat, Media and Aux each have a volume and an output, each output has its own EQ,
+and the microphone gets noise cancellation.
+
+The next piece of work, a small window over the tray icon, is described in [docs/compact-window.md](docs/compact-window.md).
+
+## Where things are
+
+| Path | What |
+| --- | --- |
+| `src/window.rs`, `src/window/` | The window: mixer, apps, headset and settings in `window.rs`; equalizer, microphone and profiles in `studio_ui.rs`; shared controls in `parts.rs` |
+| `src/look.rs` | Colours, accent, font |
+| `src/main.rs`, `src/tray.rs`, `src/platform.rs` | Start, opening and closing the window, tray icon, what only Windows has |
+| `src/model.rs`, `src/shared.rs` | Settings (`Config`), and the state shared between the window and the audio thread |
+| `src/audio.rs`, `src/audio/policy.rs` | Volumes, and which output each app plays on |
+| `src/studio.rs`, `src/setup.rs` | EQ and microphone settings, and putting the engine on a device |
+| `engine/`, `sound/` | The part that runs inside Windows' own audio process, and the sound processing |
+| `.github/audio-e2e/` | Tests that play and record real sound on Windows |
+| `docs/channel-strips.md`, `docs/releasing.md` | How the EQ and the microphone work and their limits; how to release |
+
+## Rules
+
+- Never run `cargo fmt`. The code has long lines on purpose and a format would rewrite every file.
+- The window never talks to Windows' audio. It changes `Config` through `MixerWindow::change`; the audio thread does the rest.
+- Settings files from older versions must keep loading. New `Config` fields need a default.
+- `place::VERSION` in `sound/src/place.rs` goes up only when `engine/` or `sound/` changes what the installed engine does.
+  Raising it makes everyone allow the setup again.
+- Quit gives every app its own volume and output back (`give_back` and `shutdown` in `main.rs`). Every new way to end the
+  program has to go through it.
+- An app silently losing its sound is the worst bug this program can have, because the engine runs inside Windows' audio.
+- Do not switch off or loosen a test to make it pass.
+- Text in the window is short and plain. Keep the credits in the README.
+
+## Decisions the owner has made
+
+- "Output" and "Input" are the names, not "Headset" and "Microphone EQ". Output is turquoise.
+- Game, Chat, Media and Aux have no EQ of their own.
+- Every output keeps its own EQ.
+- The theme choice is a simple row, not cards. A switch sits right beside its text, also in a wide window.
+- Apps can be dragged from one group to another.
+- For a new look the owner wants to see mockups and choose before anything is built.
+
+## Checking a change
+
+On Linux (needs `mingw-w64 libasound2-dev xvfb xdotool imagemagick` and `rustup target add x86_64-pc-windows-gnu`):
+
+```bash
+cargo test --workspace
+cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu
+(cd .github/audio-e2e && cargo check --locked --target x86_64-pc-windows-gnu)
+```
+
+The window runs on Linux with made-up apps and devices, which is enough to look at the layout:
+
+```bash
+cargo build
+Xvfb :7 -screen 0 1280x800x24 &
+DISPLAY=:7 RUSTYMIX_CONFIG_DIR=$(mktemp -d) RUSTYMIX_DEMO_ENGINE=1 ./target/debug/rustymix &
+sleep 5; DISPLAY=:7 import -window root window.png
+```
+
+`RUSTYMIX_DEMO_WHEEL=1` adds a headset with a ChatMix wheel. Real sound, the tray icon and HyperGlass exist only on Windows.
+
+GitHub's Windows PCs do the rest:
+
+- `ci.yml`: tests, clippy, the x64 and Arm builds, and a picture of the window. It runs on pull requests and on `main`, and can be
+  started by hand on a branch. The artifact `rustymix-x64` is a build the owner can try.
+- `audio.yml`: sets the engine up and measures the sound. It clicks at fixed places in the window, see `click` in
+  `.github/audio-e2e/src/main.rs`, so a new layout needs new places there.
+- `routes.yml`: apps move to another output and back.
