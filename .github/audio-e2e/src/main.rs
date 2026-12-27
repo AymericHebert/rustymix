@@ -180,6 +180,11 @@ struct Lab {
     ends: [String; 4],
     /// Where RustyMix itself sends the microphone, if anywhere.
     send: String,
+    /// An output that is not the one shown in the window, with its EQ at 1 kHz in dB.
+    other: Option<(usize, f64)>,
+    /// The output shown, and whether the window is open.
+    shown: usize,
+    window: bool,
 }
 /// The two cables as microphones: one has a driver from before Windows 8.1, whose effects have places of their own.
 const OLD: [usize; 2] = [3, 2];
@@ -195,20 +200,24 @@ impl Lab {
     }
     /// Runs RustyMix with a headset EQ of `cut` dB at 1 kHz, and the recording end `mic` as the microphone.
     fn mixer(&self, cut: f64, mic: usize, clean: bool) -> Kid {
-        let bands: Vec<_> = [32., 64., 125., 250., 500., 1000., 2000., 4000., 8000., 16000.]
+        let strip = |end: usize, cut: f64| {
+            let bands: Vec<_> = [32., 64., 125., 250., 500., 1000., 2000., 4000., 8000., 16000.]
             .iter()
             .map(|hz| format!(r#"{{"kind":"Peak","hz":{hz:.1},"db":{:.1},"q":1.0}}"#, if *hz == 1000. { cut } else { 0. }))
             .collect();
+            format!(r#"{{"output":{:?},"eq":{{"name":"T","bands":[{}],"preamp":0.0}}}}"#, self.ends[end], bands.join(","))
+        };
+        let other = self.other.map(|(end, cut)| format!("{:?}:{}", self.ends[end], strip(end, cut))).unwrap_or_default();
         let config = format!(
             r#"{{"start_with_windows":false,"start_hidden":true,
-            "studio":{{"headset":{{"output":{:?},"eq":{{"name":"T","bands":[{}],"preamp":0.0}}}},
+            "studio":{{"headset":{},"other_outputs":{{{other}}},
             "strips":[{{}},{{}},{{}},{{}},{{"source":{:?},"output":{:?}}}],"voice":{{"suppression":{clean},"strength":1.0}}}}}}"#,
-            self.ends[0], bands.join(","), self.ends[mic], self.send,
+            strip(self.shown, cut), self.ends[mic], self.send,
         );
         std::fs::write(self.dir.join("config.json"), config).unwrap();
         let log = std::fs::File::options().create(true).append(true).open(self.dir.join("log.txt")).unwrap();
         let kid = Command::new(&self.mixer)
-            .arg("--tray")
+            .args((!self.window).then_some("--tray"))
             .env("RUSTYMIX_CONFIG_DIR", &self.dir)
             .env("RUST_LOG", "rustymix=info,warn")
             .stdin(Stdio::null())
@@ -269,14 +278,23 @@ impl Lab {
         self.hear_app("voice.exe", kind)
     }
     fn hear_app(&self, name: &str, kind: &str) -> Result<f64> {
+        self.hear_at(NEW, name, kind)
+    }
+    /// The first tone, played by `name` into one end of a cable and heard at the other.
+    fn hear_at(&self, [to, from]: [usize; 2], name: &str, kind: &str) -> Result<f64> {
         // (again if the machine dropped some sound, as in `hear_for`: a jump in the tone falsifies its level)
         for last in [false, false, true] {
-            let app = self.app(name, &self.ends[0], kind, TONES[0]);
-            let ear = Ear::new(open(&self.end(1, eCapture)?, false)?)?;
+            let app = self.app(name, &self.ends[to], kind, TONES[0]);
+            let ear = Ear::new(open(&self.end(from, eCapture)?, false)?)?;
             sleep(2000);
             let sound = ear.listen(1000)?;
             app.kill();
-            let ([level, _], rest) = analyse(&sound, TONES);
+            // (a cable whose ends run at different rates changes the pitch by as much)
+            let pitches = [1., 44.1 / 48., 48. / 44.1].map(|by| (by, analyse(&sound, [TONES[0] * by])));
+            let (by, ([level], rest)) = pitches.into_iter().max_by(|a, b| a.1.0[0].total_cmp(&b.1.0[0])).unwrap();
+            if by != 1. {
+                println!("     heard at {:.0} Hz, rest {rest:.1} dB", TONES[0] * by);
+            }
             if rest <= -55. || last {
                 return Ok(level);
             }
@@ -324,12 +342,12 @@ impl Lab {
         println!("     clicks heard after {all:.1?}");
         Ok(all.iter().sum::<f64>() / all.len() as f64)
     }
-    /// Everything about the two devices that the setup may touch, as the registry has it.
+    /// Everything about the devices that the setup may touch, as the registry has it.
     fn registry(&self) -> String {
         let base = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion";
         let guid = |i: usize| self.ends[i].rsplit('.').next().unwrap();
         let effects = |flow, i| format!(r"{base}\MMDevices\Audio\{flow}\{}\FxProperties", guid(i));
-        [effects("Render", 0), effects("Capture", 1), effects("Capture", 2), format!(r"{base}\Audio")]
+        [effects("Render", 0), effects("Capture", 1), effects("Capture", 2), effects("Render", 3), format!(r"{base}\Audio")]
             .map(|key| {
                 let out = Command::new("reg").args(["query", &key]).output().unwrap();
                 String::from_utf8_lossy(&out.stdout).into_owned()
@@ -403,6 +421,54 @@ impl Lab {
         self.check("things left", left.len() as f64, 0. ..=0.);
         Ok(())
     }
+    /// Clicks into RustyMix's window, `x` from its left edge, or from its right edge if that is negative.
+    fn click(&self, x: i32, y: i32) -> Result<()> {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
+        use windows::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
+        unsafe {
+            let window = FindWindowW(None, w!("rustymix"))?;
+            // (the test machine's screen is smaller than the window usually is)
+            SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 1000, 700, SWP_SHOWWINDOW)?;
+            let _ = SetForegroundWindow(window);
+            sleep(500);
+            let mut size = Default::default();
+            GetClientRect(window, &mut size)?;
+            let mut at = POINT { x: if x < 0 { size.right + x } else { x }, y };
+            let _ = ClientToScreen(window, &mut at);
+            SetCursorPos(at.x, at.y)?;
+            sleep(300);
+            for flag in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
+                let mouse = INPUT_0 { mi: MOUSEINPUT { dwFlags: flag, ..Default::default() } };
+                SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: mouse }], size_of::<INPUT>() as i32);
+                sleep(100);
+            }
+        }
+        sleep(1000);
+        Ok(())
+    }
+    /// Which of the four ends have the engine, by its own notes.
+    fn engine_on(&self) -> Vec<usize> {
+        let has = |i: &usize| {
+            let key = format!(r"HKLM\SOFTWARE\RustyMix\Engine\Devices\{}", self.ends[*i].rsplit('.').next().unwrap());
+            Command::new("reg").args(["query", &key]).output().unwrap().status.success()
+        };
+        (0..4).filter(has).collect()
+    }
+    /// Clicks the button that sets up the output shown or takes the engine off it, and waits until these have the engine.
+    fn click_setup(&mut self, what: &str, y: i32, want: &[usize]) -> Result<()> {
+        self.click(-100, y)?;
+        let since = Instant::now();
+        while self.engine_on() != want && since.elapsed() < Duration::from_secs(20) {
+            sleep(200);
+        }
+        // (it goes on to see whether Windows starts the engine)
+        sleep(8000);
+        let on = self.engine_on();
+        println!("     {what}: the engine is on {on:?}, wanted on {want:?}");
+        self.check(what, (on == want) as u8 as f64, 1. ..=1.);
+        Ok(())
+    }
     fn check(&mut self, what: &str, got: f64, want: std::ops::RangeInclusive<f64>) {
         let ok = want.contains(&got);
         println!("{} {what}: {got:.2} (want {:.2} to {:.2})", if ok { "ok  " } else { "FAIL" }, want.start(), want.end());
@@ -441,7 +507,7 @@ fn main() -> Result<()> {
         (end(&plays), end(&records))
     };
     let ((headset, ear), (voice, mic)) = (cable(true), cable(false));
-    let mut lab = Lab { dir, mixer: Path::new(&args[1]).canonicalize().unwrap(), failed: vec![], ends: [headset, ear, mic, voice], send: String::new() };
+    let mut lab = Lab { dir, mixer: Path::new(&args[1]).canonicalize().unwrap(), failed: vec![], ends: [headset, ear, mic, voice], send: String::new(), other: None, shown: 0, window: false };
     // The engine writes down what Windows asks of it if this exists.
     let data = Path::new(r"C:\ProgramData\RustyMix\engine");
     std::fs::create_dir_all(data).unwrap();
@@ -506,6 +572,39 @@ fn main() -> Result<()> {
     let ([g, _], _) = lab.hear()?;
     lab.check("1 kHz change, dB", g - g0, 5.9..=6.1);
     mixer.kill();
+
+    println!("\n# another output with an EQ of its own");
+    let other0 = lab.hear_at(OLD, "game.exe", "tone")?;
+    lab.engine(&[0, 3]);
+    lab.other = Some((3, -6.));
+    let mixer = lab.mixer(-12., 1, false);
+    for (what, ends, before, want) in [("shown", NEW, g0, -12.), ("other", OLD, other0, -6.)] {
+        let level = lab.hear_at(ends, "game.exe", "tone")?;
+        lab.check(&format!("1 kHz change on the {what} output, dB"), level - before, want - 0.1..=want + 0.1);
+    }
+    println!("     the EQ taken off the one shown");
+    lab.engine(&[3]);
+    for (what, ends, before, want) in [("shown", NEW, g0, 0.), ("other", OLD, other0, -6.)] {
+        let level = lab.hear_at(ends, "game.exe", "tone")?;
+        lab.check(&format!("1 kHz change on the {what} output, dB"), level - before, want - 0.1..=want + 0.1);
+    }
+    mixer.kill();
+
+    println!("\n# the same with the buttons in the window");
+    lab.engine(&[0]);
+    (lab.shown, lab.other, lab.window) = (3, Some((0, -12.)), true);
+    let mixer = lab.mixer(-6., 1, false);
+    lab.click(52, 138)?; // the Equalizer page
+    // (with a name this long, the second button is in a row of its own)
+    for (what, y, want, other) in [("Set up output EQ", 127, &[0, 3][..], -6.), ("Remove output EQ", 160, &[0], 0.)] {
+        lab.click_setup(what, y, want)?;
+        for (output, ends, before, want) in [("first", NEW, g0, -12.), ("shown", OLD, other0, other)] {
+            let level = lab.hear_at(ends, "game.exe", "tone")?;
+            lab.check(&format!("1 kHz change on the {output} output, dB"), level - before, want - 0.1..=want + 0.1);
+        }
+    }
+    mixer.kill();
+    (lab.shown, lab.other, lab.window) = (0, None, false);
 
     println!("\n# a microphone with a newer driver");
     lab.engine(&[]);

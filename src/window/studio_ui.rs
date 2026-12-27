@@ -289,7 +289,7 @@ impl MixerWindow {
     fn device_menu(&self, i: usize, source: bool, f: &Frame, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let input = i == MIC && source;
         let hint = match (i == MIC, source) {
-            _ if i == HEADSET => "The EQ applies to everything this device plays.",
+            _ if i == HEADSET => "Each output has its own EQ, for everything it plays. This does not change where your apps play.",
             (true, true) => "",
             (true, false) => "The playback end of a virtual cable, such as VB-CABLE. Never your speakers.",
             _ => "App device leaves each app on the output set for it in Windows. Windows default takes that away, so the apps follow \
@@ -297,16 +297,16 @@ impl MixerWindow {
         };
         let strip = f.config.studio.strip(i);
         let current = if source { &strip.source } else { &strip.output };
-        let mut choices = vec![(
-            String::new(),
-            match i {
-                HEADSET => "None",
+        let mut choices = Vec::new();
+        // (the output's is only looked at here: Bypass and Remove are what turns it off)
+        if i != HEADSET {
+            let none = match i {
                 MIC if source => "None",
                 MIC => "Nowhere",
                 _ => "App device",
-            }
-            .to_string(),
-        )];
+            };
+            choices.push((String::new(), none.to_string()))
+        }
         if !source && i < MIC {
             choices.push((DEFAULT.into(), "Windows default".into()))
         }
@@ -336,6 +336,7 @@ impl MixerWindow {
                 |(j, (id, name))| {
                     let ring = ring.clone();
                     let on = id == *current;
+                    let equalized = i == HEADSET && f.has_engine(&id);
                     press(("endpoint", j), p)
                         .aria_toggled(if on { Toggled::True } else { Toggled::False })
                         .w_full()
@@ -347,9 +348,14 @@ impl MixerWindow {
                         .hover(move |s| s.bg(over))
                         .focus_visible(move |s| s.shadow(ring.into_iter().map(|r| BoxShadow { inset: true, ..r }).collect()))
                         .child(div().flex_1().min_w_0().truncate().child(name))
+                        .when(equalized, |el| el.child(div().flex_none().text_size(px(13.)).text_color(p.sub).child("EQ")))
                         .when(on, |el| el.child(icon("icons/check.svg", p.ink, 16.)))
                         .on_click(Self::on(cx, move |t| {
                             t.change(|c| {
+                                if i == HEADSET {
+                                    c.studio.choose_output(&id);
+                                    return;
+                                }
                                 let strip = c.studio.strip_mut(i);
                                 if source {
                                     strip.source = id.clone()
@@ -764,6 +770,7 @@ impl MixerWindow {
         let target = f.devices.iter().find(|d| d.id == chosen).or_else(|| {
             chosen.is_empty().then(|| likely(&f.devices, mic)).flatten()
         });
+        let others = !mic && f.devices.iter().any(|d| !d.input && d.id != chosen && f.has_engine(&d.id));
         let health = &f.engine[mic as usize];
         // how it is, more about that, and what can be done
         let (light, text, more, action): (_, String, String, Option<String>) = match health {
@@ -773,9 +780,10 @@ impl MixerWindow {
                     p.track,
                     "Not set up yet".into(),
                     format!(
-                        "Set it up once for {}. Windows asks for permission, and the sound stops for a few seconds. \
+                        "Set it up once for {}. {}Windows asks for permission, and the sound stops for a few seconds. \
                          An app that stays silent afterwards needs a restart.",
-                        d.name
+                        d.name,
+                        if others { "Your other outputs keep their EQ. " } else { "" }
                     ),
                     Some(format!("Set up {what}")),
                 ),
@@ -797,9 +805,6 @@ impl MixerWindow {
             Health::Broken(why) => (p.danger, "Off".into(), format!("{why}."), Some("Set up again".into())),
         };
         let target = target.map(|d| d.id.clone());
-        let other = if mic { f.config.studio.headset.output.clone() } else { f.config.studio.strips[MIC].source.clone() };
-        let rest = (f.engine[!mic as usize] != Health::Absent).then_some(other);
-        let keep = rest.clone();
         let there = *health != Health::Absent && !f.setting_up;
         let small = |b: Stateful<Div>| b.h(px(40.)).px(px(18.)).rounded(px(20.)).text_size(px(14.));
         panel(p)
@@ -841,7 +846,7 @@ impl MixerWindow {
                             t.change(|c| {
                                 let s = &mut c.studio;
                                 if !mic {
-                                    s.headset.output = id.clone();
+                                    s.choose_output(&id);
                                     return;
                                 }
                                 // Discord then hears the microphone itself: nothing to send anywhere.
@@ -850,13 +855,13 @@ impl MixerWindow {
                                 s.voice.muted = false;
                                 s.voice.suppression |= !(s.voice.gate || s.voice.compress);
                             });
-                            crate::setup::request(t.shared.clone(), keep.iter().cloned().chain([id]).collect())
+                            crate::setup::request(t.shared.clone(), id, true)
                         })))
                     })
                     .when(there, |el| {
                         let label = if mic { "Remove from microphone" } else { "Remove output EQ" };
                         el.child(small(button(("engine-out", i), label, p)).on_click(Self::on(cx, move |t| {
-                            crate::setup::request(t.shared.clone(), rest.iter().cloned().collect())
+                            crate::setup::request(t.shared.clone(), chosen.clone(), false)
                         })))
                     })),
             )

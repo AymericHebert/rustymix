@@ -1,4 +1,5 @@
 //! Persistent mixer controls and route validation. An empty route leaves Windows alone.
+use rustymix_sound::place;
 pub use rustymix_sound::{Band, Equalizer, Filter, Strip, Voice};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,8 +19,10 @@ pub struct Studio {
     pub muted: bool,
     pub strips: [Strip; 5],
     pub voice: Voice,
-    /// Everything that plays on `output`, processed inside Windows.
+    /// Everything that plays on `output`, processed inside Windows. This is the output that is chosen in the window.
     pub headset: Strip,
+    /// The same for the other outputs that were chosen before, by endpoint. Theirs goes on where the engine is in place.
+    pub other_outputs: BTreeMap<String, Strip>,
     /// Whether the headset's and the microphone's processing goes on when RustyMix is closed.
     pub keep_engine: bool,
     pub library: BTreeMap<String, Equalizer>,
@@ -34,6 +37,7 @@ impl Default for Studio {
             strips: Default::default(),
             voice: Voice::default(),
             headset: Strip::default(),
+            other_outputs: Default::default(),
             keep_engine: true,
             library: Default::default(),
             favorites: Default::default(),
@@ -92,6 +96,24 @@ impl Studio {
     }
     pub fn strip_mut(&mut self, i: usize) -> &mut Strip {
         self.strips.get_mut(i).unwrap_or(&mut self.headset)
+    }
+
+    /// Shows another output, with its own EQ. One that never had any starts with a copy of the one shown before.
+    pub fn choose_output(&mut self, id: &str) {
+        if self.headset.output == id {
+            return;
+        }
+        let new = self.other_outputs.remove(id).unwrap_or_else(|| self.headset.clone());
+        let old = std::mem::replace(&mut self.headset, Strip { output: id.into(), ..new });
+        if !old.output.is_empty() {
+            self.other_outputs.insert(old.output.clone(), old);
+        }
+    }
+    /// What the output with this GUID (see [`place::guid`]) is to sound like, if that was ever set.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn output(&self, guid: &str) -> Option<&Strip> {
+        let mut all = std::iter::once(&self.headset).chain(self.other_outputs.values());
+        all.find(|s| place::guid(&s.output).as_deref() == Some(guid))
     }
 
     /// Settings of a version whose groups had an EQ of their own. Now the output has one for all, and takes over the first that
@@ -228,6 +250,28 @@ mod tests {
         // A flat one is not worth keeping.
         let boost = r#"{"strips":[{"source":"bus","boost":3.0},{},{},{},{}]}"#;
         assert_eq!(serde_json::from_str::<Studio>(boost).unwrap().updated(), Studio::default());
+    }
+
+    #[test]
+    fn every_output_keeps_its_own_eq() {
+        let [a, b] = ["a", "b"].map(|c| format!("{{0.0.0.00000000}}.{{5A59A6B4-56F0-480E-B0B0-5E122F973FA{c}}}"));
+        let mut s = Studio::default();
+        s.headset.eq.preamp = -1.;
+        s.choose_output(&a);
+        assert!(s.other_outputs.is_empty() && s.headset.eq.preamp == -1.);
+        s.headset.eq.preamp = -2.;
+        s.choose_output(&b);
+        assert_eq!((s.headset.output.as_str(), s.headset.eq.preamp), (b.as_str(), -2.));
+        s.headset.eq.preamp = -3.;
+        let of = |s: &Studio, id: &str| s.output(&place::guid(id).unwrap()).map(|s| s.eq.preamp);
+        for shown in [&a, &a, &b] {
+            s.choose_output(shown);
+            assert_eq!((&s.headset.output, s.other_outputs.len()), (shown, 1));
+            assert_eq!((of(&s, &a), of(&s, &b)), (Some(-2.), Some(-3.)));
+        }
+        s = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!((of(&s, &a), of(&s, &b)), (Some(-2.), Some(-3.)));
+        assert_eq!(of(&s, &a.replace("FAa", "FAc")), None);
     }
 
     #[test]

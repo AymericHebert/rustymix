@@ -145,34 +145,58 @@ fn health(device: &str) -> Health {
     status.map_or(Health::Waiting, Health::Working)
 }
 
+/// The devices that the engine was put on.
+fn placed() -> Vec<String> {
+    LOCAL_MACHINE.open(place::DEVICES).and_then(|k| Ok(k.keys()?.collect())).unwrap_or_default()
+}
+
 /// Keeps the engine's settings files as the user has set things.
 #[derive(Default)]
-pub struct Feeder(HashMap<String, Option<Settings>>);
+pub struct Feeder {
+    /// What the files say, by device. `None` for no file.
+    files: HashMap<String, Option<Settings>>,
+    /// The devices that have the engine, and whether each is a microphone.
+    placed: Vec<(String, bool)>,
+    /// The output and the microphone that were looked at.
+    seen: [String; 2],
+}
 impl Feeder {
     /// `look` also checks how the engine is doing.
     pub fn feed(&mut self, shared: &Shared, studio: &crate::studio::Studio, look: bool) {
-        let (headset, mic) = (&studio.headset.output, &studio.strips[MIC].source);
+        let chosen = [&studio.headset.output, &studio.strips[MIC].source];
+        let look = look || self.seen.each_ref() != chosen;
         if look {
-            let health = [health(headset), health(mic)];
-            shared.lock().engine = health;
+            self.seen = chosen.map(String::clone);
+            let device = |g: String| (g.to_ascii_lowercase(), endpoint(&g).is_some_and(|(_, mic)| mic));
+            self.placed = placed().into_iter().map(device).collect();
+            let health = chosen.map(|d| health(d));
+            let mut s = shared.lock();
+            s.engine = health;
+            s.engine_on = self.placed.iter().map(|(guid, _)| guid.clone()).collect();
         }
-        let in_place = |i: usize| shared.lock().engine[i] != Health::Absent;
-        let mut wanted = HashMap::new();
-        if let Some(guid) = place::guid(headset).filter(|_| in_place(0)) {
-            wanted.insert(guid, Some(Settings { strip: studio.headset.clone(), voice: None }));
-        }
-        if let Some(guid) = place::guid(mic).filter(|_| in_place(1)) {
-            // (level and mute are the device's own there)
-            let voice = Voice { volume: 1., muted: false, ..studio.voice.clone() };
-            wanted.insert(guid, Some(Settings { strip: studio.strips[MIC].clone(), voice: Some(voice) }));
-        }
-        // A device that was chosen before keeps the engine until the next setup, but not the sound.
-        for guid in self.0.keys() {
+        let mic = place::guid(chosen[1]);
+        let settings = |(guid, is_mic): &(String, bool)| {
+            if mic.as_ref() == Some(guid) {
+                // (level and mute are the device's own there)
+                let voice = Voice { volume: 1., muted: false, ..studio.voice.clone() };
+                return Some(Settings { strip: studio.strips[MIC].clone(), voice: Some(voice) });
+            }
+            // A microphone that was chosen before keeps the engine until the next setup, but not the sound.
+            if *is_mic {
+                return None;
+            }
+            // Every output goes on with its own. One that was set up but never chosen since sounds as it would if it were now:
+            // like the one shown (see `Studio::choose_output`).
+            let strip = studio.output(guid).unwrap_or(&studio.headset);
+            Some(Settings { strip: strip.clone(), voice: None })
+        };
+        let mut wanted: HashMap<_, _> = self.placed.iter().map(|d| (d.0.clone(), settings(d))).collect();
+        for guid in self.files.keys() {
             wanted.entry(guid.clone()).or_insert(None);
         }
         for (guid, settings) in wanted {
             let path = place::settings(&guid);
-            if self.0.get(&guid) == Some(&settings) && !(look && settings.is_some() && !path.exists()) {
+            if self.files.get(&guid) == Some(&settings) && !(look && settings.is_some() && !path.exists()) {
                 continue;
             }
             let done = match &settings {
@@ -181,27 +205,38 @@ impl Feeder {
             };
             match done {
                 Err(e) if settings.is_some() => log::warn!("engine settings: {e}"),
-                _ => _ = self.0.insert(guid, settings),
+                _ => _ = self.files.insert(guid, settings),
             }
         }
     }
     /// Leaves the sound alone from now on.
     pub fn stop(&self) {
-        for guid in self.0.keys() {
+        for guid in self.files.keys() {
             let _ = std::fs::remove_file(place::settings(guid));
         }
     }
 }
 
-/// Asks Windows, and through it the user, to let the engine be put on these devices and taken off all others.
-pub fn request(shared: Shared, devices: Vec<String>) {
+/// The devices that shall have the engine when `guid` gets it (`on`) or loses it. Every output keeps it, but there is only one
+/// microphone. `placed` tells of each device that has it now whether it is a microphone.
+fn after(placed: Vec<(String, bool)>, guid: &str, mic: bool, on: bool) -> Vec<String> {
+    let stays = |(g, m): (String, bool)| (!g.eq_ignore_ascii_case(guid) && !(mic && m)).then_some(g);
+    placed.into_iter().filter_map(stays).chain(on.then(|| guid.to_string())).collect()
+}
+
+/// Asks Windows, and through it the user, to let the engine be put on this device or taken off it.
+pub fn request(shared: Shared, device: String, on: bool) {
     if std::mem::replace(&mut shared.lock().setting_up, true) {
         return;
     }
     shared.lock().setup_error = None;
     std::thread::spawn(move || {
-        let guids: Vec<String> = devices.iter().filter_map(|d| place::guid(d)).collect();
-        let result = elevated(&format!("--engine {}", guids.join(" ")));
+        let result = place::guid(&device).ok_or("This is not a device".to_string()).and_then(|guid| {
+            let mic = endpoint(&guid).is_some_and(|(_, mic)| mic);
+            // (one that is gone for good would stop the setup, and is only forgotten)
+            let placed = placed().into_iter().filter_map(|g| endpoint(&g).map(|(_, mic)| (g, mic))).collect();
+            elevated(&format!("--engine {}", after(placed, &guid, mic, on).join(" ")))
+        });
         let mut s = shared.lock();
         s.setting_up = false;
         s.audio_restarted = true;
@@ -279,10 +314,11 @@ fn apply(devices: &[String]) -> Done {
         let (_, mic) = endpoint(&guid).ok_or("The device is no longer there")?;
         // (what cannot be used now says nothing about the engine later)
         let usable = use_device(&guid, mic).is_ok();
-        wanted.push((guid, mic, usable));
+        // One that has the engine and is fine is none of this setup's business.
+        let fine = matches!(health(&guid), Health::Waiting | Health::Working(_));
+        wanted.push((guid, mic, usable, fine));
     }
-    let placed: Vec<String> =
-        LOCAL_MACHINE.open(place::DEVICES).and_then(|k| Ok(k.keys()?.collect())).unwrap_or_default();
+    let placed = placed();
 
     let audio = Paused::begin()?;
     for guid in placed.iter().filter(|g| !wanted.iter().any(|(w, ..)| w.eq_ignore_ascii_case(g))) {
@@ -307,7 +343,8 @@ fn apply(devices: &[String]) -> Done {
     audio.end()?;
 
     let mut failed = Ok(());
-    for (guid, mic, usable) in &wanted {
+    // (a kept one may need longer than this to come back, such as a wireless headset, and must not lose the engine for it)
+    for (guid, mic, usable, _) in wanted.iter().filter(|(.., fine)| !fine) {
         while !works(guid, *mic, *usable) {
             let slot = LOCAL_MACHINE.open(note(guid)).and_then(|k| k.get_u32(SLOT)).say("reading the setup")?;
             let audio = Paused::begin()?;
@@ -732,6 +769,18 @@ fn works(guid: &str, mic: bool, usable: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outputs_keep_the_engine_and_microphones_take_turns() {
+        let now = || vec![("a".to_string(), false), ("b".to_string(), false), ("m".to_string(), true)];
+        assert_eq!(after(vec![], "a", false, true), ["a"]);
+        assert_eq!(after(now(), "c", false, true), ["a", "b", "m", "c"]);
+        assert_eq!(after(now(), "A", false, true), ["b", "m", "A"]);
+        assert_eq!(after(now(), "a", false, false), ["b", "m"]);
+        assert_eq!(after(now(), "n", true, true), ["a", "b", "n"]);
+        assert_eq!(after(now(), "m", true, false), ["a", "b"]);
+        assert!(after(vec![("a".into(), false)], "a", false, false).is_empty());
+    }
 
     #[test]
     fn the_drivers_own_effects_decide_the_slots() {
