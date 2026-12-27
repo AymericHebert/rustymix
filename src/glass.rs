@@ -9,8 +9,9 @@ pub enum Poll {
     /// Taken off, or put on anew since: stop looking.
     Stop,
     Starting,
-    /// `first` the first time it is seen running: the window can turn see-through now.
-    Running { first: bool },
+    /// `news` the first time it is seen running, when the window can turn see-through, and when what is behind it has become
+    /// brighter or darker.
+    Running { news: bool },
     /// The engine gave up and the glass is off. The reason is in `failure`.
     Failed,
 }
@@ -21,6 +22,8 @@ pub struct Glass {
     generation: u32,
     shown: bool,
     dark: Option<bool>,
+    /// How bright the picture behind the window is, 0 to 1.
+    behind: Option<f32>,
     failure: Option<String>,
 }
 
@@ -28,6 +31,11 @@ impl Glass {
     /// Drawn: the window is see-through.
     pub fn shown(&self) -> bool {
         self.shown
+    }
+
+    /// How bright the picture behind the window is, 0 to 1, while the glass is drawn.
+    pub fn behind(&self) -> Option<f32> {
+        self.shown.then(|| self.behind.unwrap_or(0.5))
     }
 
     /// Why this PC has no glass, until it is tried again.
@@ -92,7 +100,16 @@ impl Glass {
             }
             rf_glass::GlassState::Off => Poll::Stop,
             rf_glass::GlassState::Starting => Poll::Starting,
-            rf_glass::GlassState::Running => Poll::Running { first: !std::mem::replace(&mut self.shown, true) },
+            rf_glass::GlassState::Running => {
+                let first = !std::mem::replace(&mut self.shown, true);
+                let now = rf_glass::backdrop_luma(self.hwnd);
+                // (small changes, as in a film, are not worth other colours)
+                let other = now.is_some_and(|now| self.behind.is_none_or(|before| (now - before).abs() > 0.04));
+                if other {
+                    self.behind = now;
+                }
+                Poll::Running { news: first || other }
+            }
         }
         #[cfg(not(windows))]
         Poll::Stop
@@ -123,6 +140,7 @@ impl Glass {
         }
         self.hwnd = 0;
         self.dark = None;
+        self.behind = None;
         self.shown = false;
     }
 }

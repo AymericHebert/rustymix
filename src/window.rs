@@ -226,7 +226,7 @@ impl MixerWindow {
         }));
 
         let sources = Sources::default();
-        let look = look::resolve(&sources, config.theme.is_dark(look::is_dark(window.appearance())), false);
+        let look = look::resolve(&sources, config.theme.is_dark(look::is_dark(window.appearance())), None);
         look::apply(&look, window, cx);
 
         let studio = StudioUi::new(window, cx, &config.studio, &mut subscriptions);
@@ -315,8 +315,12 @@ impl MixerWindow {
     }
 
     fn refresh_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = look::resolve(&self.sources, self.dark(window), self.glass.shown());
+        let next = look::resolve(&self.sources, self.dark(window), self.glass.behind());
         if next != self.look {
+            let through = next.bg.a < 1.;
+            if through != (self.look.bg.a < 1.) {
+                look::see_through(through, window);
+            }
             self.look = next;
             look::apply(&next, window, cx);
         }
@@ -354,12 +358,12 @@ impl MixerWindow {
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 let Ok(shown) = this.update(cx, |t, _| t.glass.shown()) else { break };
-                cx.background_executor().timer(Duration::from_millis(if shown { 500 } else { 50 })).await;
+                cx.background_executor().timer(Duration::from_millis(if shown { 200 } else { 50 })).await;
                 let go_on = this.update_in(cx, |t, window, cx| match t.glass.poll(turn) {
                     Poll::Stop => false,
                     Poll::Starting => true,
-                    Poll::Running { first } => {
-                        if first {
+                    Poll::Running { news } => {
+                        if news {
                             t.glass_ran = true;
                             t.refresh_look(window, cx);
                         }

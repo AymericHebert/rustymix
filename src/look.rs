@@ -189,10 +189,10 @@ impl Palette {
         }
     }
 
-    /// The same over glass: the window lets it through, and grey text is stronger.
-    pub fn over_glass(self, hg: [u8; 5]) -> Self {
+    /// The same over glass: the window lets it through, and grey text is stronger. `behind` is how bright the picture there is.
+    pub fn over_glass(self, hg: [u8; 5], behind: f32) -> Self {
         let (bg, sub, dim) = if self.dark { (0x18181C, 0xC8C8CB, 0xBCBCC2) } else { (0xF9F9F9, 0x474747, 0x4B4B4F) };
-        Self { bg: hexa(bg, wash(self.dark, hg)), sub: hex(sub), dim: hex(dim), ..self }
+        Self { bg: hexa(bg, wash(self.dark, hg, behind)), sub: hex(sub), dim: hex(dim), ..self }
     }
 
     /// The colour of a tone, brighter on dark and deeper on light.
@@ -245,13 +245,23 @@ fn through_glass(dark: bool, tint: u8) -> [f32; 2] {
     }
 }
 
-/// How strong the window's own colour lies over the glass. Text has to read on any picture, so at least what the worst one needs;
-/// rustyfiles' "surface" setting adds to that.
-fn wash(dark: bool, [_, tint, _, _, surface]: [u8; 5]) -> f32 {
+/// How strong the window's own colour lies over the glass: as rustyfiles has it (`theme::glass_washes` there, its "surface" setting),
+/// and stronger only where the picture behind is so bright, or in the light theme so dark, that text would not read. `behind` is how
+/// bright that picture is on the whole, 0 to 1. Parts of it differ, so it counts as somewhat worse than that.
+fn wash(dark: bool, [_, tint, _, _, surface]: [u8; 5], behind: f32) -> f32 {
     let [white, black] = through_glass(dark, tint);
-    let need = if dark { (white - 0.29) / (white - 0.1) } else { (0.76 - black) / (0.976 - black) };
-    let more = f32::from(surface.min(100)) / 100. * if dark { 0.1 } else { 0.7 };
-    (need + (1. - need) * more).clamp(if dark { 0.45 } else { 0.35 }, 0.95)
+    let seen = |l: f32| black + (white - black) * l.clamp(0., 1.);
+    let need = if dark {
+        let worst = seen(behind + 0.15);
+        if worst > 0.29 { (worst - 0.29) / (worst - 0.1) } else { 0. }
+    } else {
+        let worst = seen(behind - 0.15);
+        if worst < 0.76 { (0.76 - worst) / (0.976 - worst) } else { 0. }
+    };
+    let (half, full) = if dark { (0.18, 0.40) } else { (0.20, 0.30) };
+    let t = f32::from(surface.min(100)) / 50.;
+    let own = if t < 1. { half * t } else { half + (full - half) * (t - 1.) };
+    own.max(need).min(0.95)
 }
 
 // ---------------------------------------------------------------- what rustyfiles says
@@ -333,12 +343,12 @@ pub fn is_dark(appearance: WindowAppearance) -> bool {
     matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark)
 }
 
-/// The palette for `dark`, with the accent, on a plain window or over glass.
-pub fn resolve(s: &Sources, dark: bool, glass: bool) -> Palette {
+/// The palette for `dark`, with the accent, on a plain window or over glass (`glass` is how bright the picture behind it is, 0 to 1).
+pub fn resolve(s: &Sources, dark: bool, glass: Option<f32>) -> Palette {
     let own = s.rustyfiles.accent.map(from_color);
     let accent = own.as_ref().or(s.windows_accent.as_ref());
     let p = if dark { Palette::dark(accent) } else { Palette::light(accent) };
-    if glass { p.over_glass(s.rustyfiles.hg) } else { p }
+    glass.map_or(p, |behind| p.over_glass(s.rustyfiles.hg, behind))
 }
 
 /// Puts a palette on the window and on gpui-kit's own components (the sliders, the text fields, the tooltips).
@@ -372,7 +382,10 @@ pub fn apply(p: &Palette, window: &mut Window, cx: &mut App) {
         t.font_size = gpui_kit::px(16.0);
     });
     window.set_rem_size(gpui_kit::px(16.0));
-    let through = p.bg.a < 1.;
+}
+
+/// Lets what is behind the window show, where nothing is drawn over it.
+pub fn see_through(through: bool, window: &mut Window) {
     window.set_background_appearance(if through { WindowBackgroundAppearance::Transparent } else { WindowBackgroundAppearance::Opaque });
 }
 
@@ -415,9 +428,9 @@ mod tests {
     fn rustyfiles_own_accent_beats_windows() {
         let own = Rustyfiles { accent: Some(0xFF8800), ..Default::default() };
         let s = Sources { rustyfiles: own, windows_accent: Some(from_color(0x00FF00)) };
-        assert_eq!(resolve(&s, true, false).accent, hex(from_color(0xFF8800).light2()));
+        assert_eq!(resolve(&s, true, None).accent, hex(from_color(0xFF8800).light2()));
         let s = Sources { windows_accent: Some(from_color(0x00FF00)), ..Default::default() };
-        assert_eq!(resolve(&s, false, false).accent, hex(from_color(0x00FF00).dark1()));
+        assert_eq!(resolve(&s, false, None).accent, hex(from_color(0x00FF00).dark1()));
     }
 
     #[test]
@@ -448,7 +461,7 @@ mod tests {
     #[test]
     fn the_window_and_menus_are_solid_and_follow_the_theme() {
         for dark in [true, false] {
-            let (p, glass) = (resolve(&Sources::default(), dark, false), resolve(&Sources::default(), dark, true));
+            let (p, glass) = (resolve(&Sources::default(), dark, None), resolve(&Sources::default(), dark, Some(0.5)));
             for c in [p.bg, p.pop, glass.pop] {
                 assert_eq!(c.a, 1.0);
                 assert_eq!(c.l < 0.5, dark);
@@ -475,7 +488,7 @@ mod tests {
     #[test]
     fn text_reads_on_every_surface_in_both_themes() {
         for dark in [true, false] {
-            let p = resolve(&Sources::default(), dark, false);
+            let p = resolve(&Sources::default(), dark, None);
             for back in [p.bg, p.pop] {
                 for text in [p.ink, p.sub, p.dim, p.danger] {
                     assert!(contrast(text, back) >= 4.5, "dark {dark}: {text:?} on {back:?}");
@@ -497,17 +510,34 @@ mod tests {
     fn text_reads_over_glass_whatever_is_behind_it() {
         for dark in [true, false] {
             for (tint, surface) in [(0, 0), (0, 100), (30, 0), (50, 0), (50, 50), (100, 0), (100, 100)] {
-                let p = Palette::dark(None).over_glass([52, tint, 67, 62, surface]);
-                let p = if dark { p } else { Palette::light(None).over_glass([52, tint, 67, 62, surface]) };
-                for behind in through_glass(dark, tint) {
-                    let back = Hsla { h: 0., s: 0., l: behind, a: 1. }.blend(p.bg);
-                    for text in [p.ink, p.sub, p.dim] {
-                        let c = contrast(text, back);
-                        assert!(c >= 4.5, "dark {dark}, tint {tint}, surface {surface}, {behind} behind: {c}");
+                let [white, black] = through_glass(dark, tint);
+                for behind in (0..=20).map(|i| i as f32 / 20.) {
+                    let p = if dark { Palette::dark(None) } else { Palette::light(None) }.over_glass([52, tint, 67, 62, surface], behind);
+                    // the picture on the whole, and a part of it that is worse
+                    for l in [behind, (behind + if dark { 0.15 } else { -0.15 }).clamp(0., 1.)] {
+                        let back = Hsla { h: 0., s: 0., l: black + (white - black) * l, a: 1. }.blend(p.bg);
+                        for text in [p.ink, p.sub, p.dim] {
+                            let c = contrast(text, back);
+                            assert!(c >= 4.5, "dark {dark}, tint {tint}, surface {surface}, {l} behind: {c}");
+                        }
                     }
                 }
             }
         }
+    }
+
+    /// Over an ordinary picture the glass is as clear as rustyfiles' own, or it looks like a plain window.
+    #[test]
+    fn the_glass_is_as_clear_as_in_rustyfiles() {
+        let hg = |surface| [52, 50, 67, 62, surface];
+        for (dark, behind) in [(true, 0.), (true, 0.17), (true, 0.29), (false, 1.), (false, 0.5)] {
+            for (surface, own) in [(50, if dark { 0.18 } else { 0.20 }), (100, if dark { 0.40 } else { 0.30 })] {
+                let w = wash(dark, hg(surface), behind);
+                assert!((w - own).abs() < 1e-4, "dark {dark}, surface {surface}, {behind} behind: {w}");
+            }
+        }
+        assert_eq!(wash(true, hg(0), 0.17), 0.);
+        assert!(wash(true, hg(50), 1.) > 0.6);
     }
 
     #[test]

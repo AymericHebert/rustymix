@@ -24,7 +24,9 @@ mark a slider's fill or a dot.
 - The window is plain while the engine starts, turns see-through once it draws, and stays plain where it cannot. Settings then greys out
   the switch, says why and offers **Try again**.
 - Frost, tint, refraction, saturation and surface come from rustyfiles' `settings.toml` when rustyfiles is there.
-- `look::over_glass` makes the colours stronger over glass, so that text stays readable over any picture. Its tests check that.
+- `look::wash` is how much of the window's own colour lies over the glass: as little as in rustyfiles, following its "surface"
+  setting. It gets stronger only over a bright picture (in the light theme a dark one), so that text stays readable. The engine says
+  how bright the picture is. With a fixed strength that suits any picture, the glass could not be told from a plain window.
 - On some versions of Windows the glass hides the window from screenshots and screen sharing (`CaptureMode::Affinity` in `rf-glass`).
 
 ## Menus, boxes, keyboard
