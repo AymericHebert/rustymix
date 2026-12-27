@@ -456,8 +456,8 @@ impl Lab {
         (0..4).filter(has).collect()
     }
     /// Clicks the button that sets up the output shown or takes the engine off it, and waits until these have the engine.
-    fn click_setup(&mut self, what: &str, want: &[usize]) -> Result<()> {
-        self.click(-100, 127)?;
+    fn click_setup(&mut self, what: &str, y: i32, want: &[usize]) -> Result<()> {
+        self.click(-100, y)?;
         let since = Instant::now();
         while self.engine_on() != want && since.elapsed() < Duration::from_secs(20) {
             sleep(200);
@@ -595,8 +595,9 @@ fn main() -> Result<()> {
     (lab.shown, lab.other, lab.window) = (3, Some((0, -12.)), true);
     let mixer = lab.mixer(-6., 1, false);
     lab.click(52, 138)?; // the Equalizer page
-    for (what, want, other) in [("Set up output EQ", &[0, 3][..], -6.), ("Remove output EQ", &[0], 0.)] {
-        lab.click_setup(what, want)?;
+    // (with a name this long, the second button is in a row of its own)
+    for (what, y, want, other) in [("Set up output EQ", 127, &[0, 3][..], -6.), ("Remove output EQ", 160, &[0], 0.)] {
+        lab.click_setup(what, y, want)?;
         for (output, ends, before, want) in [("first", NEW, g0, -12.), ("shown", OLD, other0, other)] {
             let level = lab.hear_at(ends, "game.exe", "tone")?;
             lab.check(&format!("1 kHz change on the {output} output, dB"), level - before, want - 0.1..=want + 0.1);
