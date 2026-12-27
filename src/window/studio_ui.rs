@@ -1,21 +1,22 @@
 //! The Equalizer, Profiles and Microphone pages, the Mixer's Mic column, and choosing devices.
 
 use super::*;
-use gpui_kit::component::slider::ValueMapping;
+use gpui_kit::accesskit::Toggled;
+use gpui_kit::component::spinner::Spinner;
 use crate::shared::Health;
-use crate::studio::{DEFAULT, Device, Equalizer, Filter, HEADSET, MIC, NAMES, Studio, VIRTUAL_MIC, cable_end, mic_pair};
+use crate::studio::{DEFAULT, Device, Equalizer, Filter, HEADSET, NAMES, Studio, VIRTUAL_MIC, cable_end, mic_pair};
 use crate::{dsp::Coeff, profiles};
 
 pub(super) struct StudioUi {
     channel: usize,
     band: usize,
-    pub(super) picker: Option<(usize, bool)>,
-    sliders: Vec<Entity<SliderState>>,
+    master: Entity<SliderState>,
+    /// The microphone's level where RustyMix carries the sound itself, and Windows' own.
+    send: Entity<SliderState>,
     hardware: Entity<SliderState>,
     peaks: std::collections::VecDeque<f32>,
     graph_bounds: MeasuredBounds,
-    /// While a band is held in the graph: how many dB its height stands for, which must not change under the pointer.
-    held: Option<f32>,
+    held: Option<Held>,
     /// The gains the bars and the curve are on their way from, and since when.
     gliding: Option<([f32; 10], std::time::Instant)>,
     query: Entity<InputState>,
@@ -23,111 +24,166 @@ pub(super) struct StudioUi {
     offset: usize,
 }
 
-/// How many of the last levels the Microphone page shows.
-const WAVE: usize = 64;
-
-// The four EQ sliders always address the currently selected channel and band.
-const PARAMS: [(&str, f32, f32, f32, &str); 12] = [
-    ("Master", 0., 100., 1., "%"),
-    ("Send level", 0., 100., 1., "%"),
-    ("Frequency", 20., 20000., 1., " Hz"),
-    ("Gain", -24., 24., 0.1, " dB"),
-    ("Q", 0.1, 20., 0.05, ""),
-    ("Preamp", -30., 12., 0.1, " dB"),
-    ("Stereo width", -100., 100., 1., "%"),
-    ("Volume boost", 0., 12., 0.1, " dB"),
-    ("Suppression", 0., 100., 1., "%"),
-    ("Threshold", -80., 0., 1., " dB"),
-    ("Ratio", 1., 12., 0.5, ":1"),
-    ("Monitor level", 0., 100., 1., "%"),
-];
-fn values(s: &Studio, i: usize, b: usize) -> [f32; 12] {
-    let t = s.strip(i);
-    let band = t.eq.bands[b];
-    let v = &s.voice;
-    [
-        s.master * 100.,
-        v.volume * 100.,
-        band.hz,
-        band.db,
-        band.q,
-        t.eq.preamp,
-        t.width * 100.,
-        t.boost,
-        v.strength * 100.,
-        v.threshold,
-        v.ratio,
-        v.monitor * 100.,
-    ]
+/// What the pointer has taken hold of.
+#[derive(Clone, Copy)]
+enum Held {
+    /// A band in the graph, and how many dB the graph's height stands for, which must not change under the pointer.
+    Band(f32),
+    /// A number box, the value it had, and where the pointer took it.
+    Number(Knob, f32, Pixels),
 }
+
+/// How many of the last levels the Microphone page shows.
+const WAVE: usize = 76;
+/// How wide the names of the switches on the Microphone page are, so that the switches stand in one column.
+const TOOL: f32 = 124.;
+/// The graph of the Equalizer.
+const GRAPH: f32 = 196.;
+/// The part of the graph's height, from the middle, that its whole reach takes: a little stays free at the edges.
+const PLAY: f32 = 0.47;
+
+/// The settings with a number box. Those of the EQ are about the shown channel and its chosen band.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Knob {
+    Frequency,
+    Gain,
+    Q,
+    Preamp,
+    Width,
+    Boost,
+    Send,
+    Suppression,
+    Threshold,
+    Ratio,
+    Test,
+}
+
+impl Knob {
+    fn name(self) -> &'static str {
+        match self {
+            Knob::Frequency => "Frequency",
+            Knob::Gain => "Gain",
+            Knob::Q => "Q",
+            Knob::Preamp => "Preamp",
+            Knob::Width => "Stereo width",
+            Knob::Boost => "Volume boost",
+            Knob::Send => "Send level",
+            Knob::Suppression => "Suppression",
+            Knob::Threshold => "Threshold",
+            Knob::Ratio => "Ratio",
+            Knob::Test => "Test volume",
+        }
+    }
+
+    fn scale(self) -> Scale {
+        let (least, most, step) = match self {
+            Knob::Frequency => (20., 20000., 1.),
+            Knob::Gain => (-24., 24., 0.1),
+            Knob::Q => (0.1, 20., 0.05),
+            Knob::Preamp => (-30., 12., 0.1),
+            Knob::Width => (-100., 100., 1.),
+            Knob::Boost => (0., 12., 0.1),
+            Knob::Send | Knob::Suppression | Knob::Test => (0., 100., 1.),
+            Knob::Threshold => (-80., 0., 1.),
+            Knob::Ratio => (1., 12., 0.5),
+        };
+        // (what one hears as equal steps of a frequency or a width are equal ratios)
+        Scale { least, most, step, ratio: matches!(self, Knob::Frequency | Knob::Q) }
+    }
+
+    fn get(self, s: &Studio, channel: usize, band: usize) -> f32 {
+        let (strip, voice) = (s.strip(channel), &s.voice);
+        let b = &strip.eq.bands[band];
+        match self {
+            Knob::Frequency => b.hz,
+            Knob::Gain => b.db,
+            Knob::Q => b.q,
+            Knob::Preamp => strip.eq.preamp,
+            Knob::Width => strip.width * 100.,
+            Knob::Boost => strip.boost,
+            Knob::Send => voice.volume * 100.,
+            Knob::Suppression => voice.strength * 100.,
+            Knob::Threshold => voice.threshold,
+            Knob::Ratio => voice.ratio,
+            Knob::Test => voice.monitor * 100.,
+        }
+    }
+
+    fn set(self, s: &mut Studio, channel: usize, band: usize, v: f32) {
+        match self {
+            Knob::Send => return s.voice.volume = v / 100.,
+            Knob::Suppression => return s.voice.strength = v / 100.,
+            Knob::Threshold => return s.voice.threshold = v,
+            Knob::Ratio => return s.voice.ratio = v,
+            Knob::Test => return s.voice.monitor = v / 100.,
+            _ => {}
+        }
+        let strip = s.strip_mut(channel);
+        if !matches!(self, Knob::Width | Knob::Boost) {
+            strip.eq.name = "Custom".into();
+        }
+        let b = &mut strip.eq.bands[band];
+        match self {
+            Knob::Frequency => b.hz = v,
+            Knob::Gain => b.db = v,
+            Knob::Q => b.q = v,
+            Knob::Preamp => strip.eq.preamp = v,
+            Knob::Width => strip.width = v / 100.,
+            _ => strip.boost = v,
+        }
+    }
+
+    fn text(self, v: f32) -> String {
+        match self {
+            Knob::Frequency => hertz(v),
+            Knob::Q => format!("{v:.2}"),
+            Knob::Gain | Knob::Preamp | Knob::Boost | Knob::Threshold => format!("{} dB", signed(v)),
+            Knob::Ratio => format!("{v}:1"),
+            _ => format!("{v:.0}%"),
+        }
+    }
+}
+
 impl StudioUi {
-    pub(super) fn new(s: &Studio, window: &mut Window, cx: &mut Context<MixerWindow>, subs: &mut Vec<Subscription>) -> Self {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<MixerWindow>, s: &Studio, subs: &mut Vec<Subscription>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search profiles or headphones"));
-        let initial = values(s, HEADSET, 0);
-        let sliders = PARAMS
-            .iter()
-            .enumerate()
-            .map(|(k, &(_, lo, hi, step, _))| {
-                // (what one hears as equal steps of a frequency or a width are equal ratios)
-                let mapping = if matches!(k, 2 | 4) { ValueMapping::Logarithmic } else { ValueMapping::Linear };
-                let slider =
-                    cx.new(|_| SliderState::new().min(lo).max(hi).step(step).mapping(mapping).default_value(initial[k]));
-                subs.push(cx.subscribe(&slider, move |this, _, event: &SliderEvent, cx| {
-                    let value = slider_value(event);
-                    let i = this.studio.channel;
-                    let b = this.studio.band;
-                    this.change(|cfg| {
-                        let s = &mut cfg.studio;
-                        if (2..=5).contains(&k) {
-                            s.strip_mut(i).eq.name = "Custom".into()
-                        }
-                        let t = s.strip_mut(i);
-                        match k {
-                            0 => s.master = value / 100.,
-                            1 => s.voice.volume = value / 100.,
-                            2 => t.eq.bands[b].hz = value,
-                            3 => t.eq.bands[b].db = value,
-                            4 => t.eq.bands[b].q = value,
-                            5 => t.eq.preamp = value,
-                            6 => t.width = value / 100.,
-                            7 => t.boost = value,
-                            8 => s.voice.strength = value / 100.,
-                            9 => s.voice.threshold = value,
-                            10 => s.voice.ratio = value,
-                            11 => s.voice.monitor = value / 100.,
-                            _ => unreachable!(),
-                        }
-                    });
-                    cx.notify()
-                }));
-                slider
-            })
-            .collect();
-        let hardware = cx.new(|_| SliderState::new().min(0.).max(100.).step(1.));
-        subs.push(cx.subscribe(&hardware, |this, _, event: &SliderEvent, _| {
-            let mut s = this.shared.lock();
-            let id = s.config.studio.strips[MIC].source.clone();
-            s.mic_request = Some((id, crate::shared::MicChange::Level(slider_value(event) / 100.)));
-        }));
         subs.push(cx.subscribe(&query, |this, _, _: &InputEvent, cx| {
             this.studio.offset = 0;
             cx.notify()
         }));
+        let [master, send, hardware] = [s.master, s.voice.volume, 0.]
+            .map(|v| cx.new(|_| SliderState::new().min(0.).max(100.).step(1.).default_value(v * 100.)));
+        subs.push(cx.subscribe(&master, |this, _, event: &SliderEvent, cx| {
+            this.change(|c| c.studio.master = slider_value(event) / 100.);
+            cx.notify()
+        }));
+        subs.push(cx.subscribe(&send, |this, _, event: &SliderEvent, cx| {
+            this.change(|c| c.studio.voice.volume = slider_value(event) / 100.);
+            this.column = MIC;
+            cx.notify()
+        }));
+        subs.push(cx.subscribe(&hardware, |this, _, event: &SliderEvent, _| {
+            this.column = MIC;
+            let mut s = this.shared.lock();
+            let id = s.config.studio.strips[MIC].source.clone();
+            s.mic_request = Some((id, crate::shared::MicChange::Level(slider_value(event) / 100.)));
+        }));
         Self {
             channel: HEADSET,
             band: 0,
-            picker: None,
-            sliders,
-            query,
-            tab: 0,
-            offset: 0,
+            master,
+            send,
             hardware,
             peaks: Default::default(),
             graph_bounds: Default::default(),
             held: None,
             gliding: None,
+            query,
+            tab: 0,
+            offset: 0,
         }
     }
+
     pub(super) fn sync(
         &mut self,
         s: &Studio,
@@ -139,23 +195,26 @@ impl StudioUi {
         if self.peaks.len() == WAVE {
             self.peaks.pop_front();
         }
-        let direct = hardware.as_ref().filter(|h| h.0 == s.strips[MIC].source).map_or(0., |h| h.3);
-        self.peaks.push_back(peak.max(direct));
-        if let Some((id, level, _, _)) = hardware
-            && s.strips[MIC].source == id
-            && (slider_now(&self.hardware, cx) - level * 100.).abs() > 0.5
-        {
-            self.hardware.update(cx, |slider, cx| slider.set_value(level * 100., window, cx));
-        }
-        for (state, v) in self.sliders.iter().zip(values(s, self.channel, self.band)) {
-            if (slider_now(state, cx) - v).abs() > 0.001 {
+        let hardware = hardware.filter(|h| h.0 == s.strips[MIC].source);
+        self.peaks.push_back(peak.max(hardware.as_ref().map_or(0., |h| h.3)));
+        let mut follow = |state: &Entity<SliderState>, v: f32, by: f32| {
+            if (slider_now(state, cx) - v).abs() > by {
                 state.update(cx, |slider, cx| slider.set_value(v, window, cx));
             }
+        };
+        follow(&self.master, s.master * 100., 0.001);
+        follow(&self.send, s.voice.volume * 100., 0.001);
+        if let Some((_, level, _, _)) = hardware {
+            follow(&self.hardware, level * 100., 0.5);
         }
     }
 
     pub(super) fn master(&self) -> &Entity<SliderState> {
-        &self.sliders[0]
+        &self.master
+    }
+
+    pub(super) fn let_go(&mut self) {
+        self.held = None;
     }
 
     /// A page was opened. The Equalizer's bars then grow from nothing.
@@ -168,13 +227,17 @@ impl StudioUi {
     fn gains(&self, eq: &Equalizer, cx: &App) -> ([f32; 10], bool) {
         let to = eq.bands.map(|b| b.db);
         let Some((from, since)) = self.gliding.filter(|_| !cx.reduce_motion()) else { return (to, false) };
-        let t = since.elapsed().as_secs_f32() / TURN.mul_f32(1.4).as_secs_f32();
+        let t = since.elapsed().as_secs_f32() / TURN.mul_f32(1.6).as_secs_f32();
         (std::array::from_fn(|i| from[i] + (to[i] - from[i]) * settle(t)), t < 1.)
     }
 
     /// How many dB the graph reaches up and down.
     fn reach(&self, eq: &Equalizer) -> f32 {
-        self.held.unwrap_or_else(|| if eq.bands.iter().any(|b| b.db.abs() > 12.) { 24. } else { 12. })
+        match self.held {
+            Some(Held::Band(reach)) => reach,
+            _ if eq.bands.iter().any(|b| b.db.abs() > 12.) => 24.,
+            _ => 12.,
+        }
     }
 }
 
@@ -198,6 +261,37 @@ fn along(hz: f32) -> f32 {
     ((hz / LOWEST).log2() / 10.).clamp(0., 1.)
 }
 
+/// How many dB an EQ adds, from the graph's left edge at 0 to its right one at 1.
+fn curve(bands: [crate::studio::Band; 10]) -> impl Fn(f32) -> f32 {
+    let filters = bands.map(Coeff::new);
+    move |x| filters.iter().map(|c| c.response((LOWEST * 2f32.powf(x * 10.)).min(20000.))).sum()
+}
+
+/// A profile as a small line.
+fn spark(eq: &Equalizer, color: Hsla, p: &Palette) -> impl IntoElement + use<> {
+    let (db, axis) = (curve(eq.bands), p.track);
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let Size { width, height } = bounds.size;
+            let at = |x: f32, db: f32| {
+                let y = 0.5 - (db / 12.).clamp(-1., 1.) * PLAY;
+                point(bounds.origin.x + width * x, bounds.origin.y + height * y)
+            };
+            window.paint_quad(fill(Bounds::new(at(0., 0.), size(width, px(1.))), axis));
+            let mut line = PathBuilder::stroke(px(1.5));
+            line.move_to(at(0., db(0.)));
+            (1..=42).map(|j| j as f32 / 42.).for_each(|x| line.line_to(at(x, db(x))));
+            if let Ok(path) = line.build() {
+                window.paint_path(path, color)
+            }
+        },
+    )
+    .flex_none()
+    .w(px(84.))
+    .h(px(28.))
+}
+
 /// What the microphone does just now, whoever sets its level: Windows, or RustyMix where it carries the sound itself.
 struct MicNow<'a> {
     slider: &'a Entity<SliderState>,
@@ -209,20 +303,24 @@ struct MicNow<'a> {
     note: String,
 }
 
-impl MixerWindow {
-    /// A name, its value and a slider for one of [`PARAMS`].
-    fn param(&self, k: usize, f: &Frame, color: Hsla, p: &Palette, cx: &App) -> Div {
-        let (label, _, _, _, unit) = PARAMS[k];
-        let v = values(&f.config.studio, self.studio.channel, self.studio.band)[k];
-        let text = match k {
-            2 => hertz(v),
-            4 => format!("{v:.2}"),
-            3 | 5 | 7 => format!("{} dB", signed(v)),
-            _ => format!("{v:.0}{unit}"),
-        };
-        named_slider(label, text, &self.studio.sliders[k], color, p, cx)
+/// How the engine is doing: the colour of its light, a word or two, the same in full, and more about it.
+fn engine_state(health: &Health, setting_up: bool, p: &Palette) -> (Hsla, &'static str, String, String) {
+    match health {
+        _ if setting_up => (p.track, "Waiting for Windows", String::new(), String::new()),
+        Health::Absent => (p.track, "Not set up", String::new(), String::new()),
+        Health::Waiting => (p.ok(), "On", "Set up. It starts with the next sound".into(), String::new()),
+        Health::Working(s) => (
+            p.ok(),
+            "On",
+            format!("On, at {} kHz", s.rate as f32 / 1000.),
+            if s.lost_effect { "The device's own effect could not be started with it.".into() } else { String::new() },
+        ),
+        Health::Outdated => (p.ok(), "On, update ready", "On".into(), "This version of RustyMix brings a newer engine.".into()),
+        Health::Broken(why) => (p.danger, "Off", "Off".into(), format!("{why}.")),
     }
+}
 
+impl MixerWindow {
     /// Runs `act` on a click.
     fn on(cx: &Context<Self>, act: impl Fn(&mut Self) + 'static) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         cx.listener(move |t, _, _, cx| {
@@ -235,10 +333,81 @@ impl MixerWindow {
         Self::on(cx, move |t| t.change(|c| set(&mut c.studio)))
     }
 
+    // ------------------------------------------------------------ number boxes and the pointer
+
+    fn turn_knob(&self, k: Knob, v: f32) {
+        let (channel, band) = (self.studio.channel, self.studio.band);
+        self.change(|c| {
+            if k.get(&c.studio, channel, band) != v {
+                k.set(&mut c.studio, channel, band, v)
+            }
+        });
+    }
+
+    /// The box of one setting. A press changes nothing, pulling it sideways moves on from the value it has.
+    fn number_box(&self, k: Knob, f: &Frame, color: Hsla, p: &Palette, cx: &Context<Self>) -> Stateful<Div> {
+        let v = k.get(&f.config.studio, self.studio.channel, self.studio.band);
+        let el = number(k.name(), k.name(), k.text(v), v, k.scale(), color, p).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |t, e: &MouseDownEvent, _, cx| {
+                t.studio.held = Some(Held::Number(k, v, e.position.x));
+                cx.notify()
+            }),
+        );
+        let mixer = cx.weak_entity();
+        steps(el, move |up, _, cx| {
+            let _ = mixer.update(cx, |t, cx| {
+                let now = k.get(&t.shared.lock().config.studio, t.studio.channel, t.studio.band);
+                t.turn_knob(k, k.scale().next(now, up));
+                cx.notify()
+            });
+        })
+    }
+
+    /// While something is held, follows the pointer wherever it goes, also outside the window.
+    pub(super) fn follow_pointer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let mixer = self.studio.held.map(|_| cx.weak_entity());
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let Some(mixer) = mixer else { return };
+                let release = mixer.clone();
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = mixer.update(cx, |t, cx| {
+                            t.pointer_moved(e);
+                            cx.notify()
+                        });
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = release.update(cx, |t, cx| {
+                            t.studio.held = None;
+                            cx.notify()
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
+    fn pointer_moved(&mut self, e: &MouseMoveEvent) {
+        match self.studio.held {
+            _ if !e.dragging() => self.studio.held = None,
+            Some(Held::Band(_)) => self.pull_band(e.position, false),
+            Some(Held::Number(k, from, x)) => self.turn_knob(k, k.scale().pulled(from, f32::from(e.position.x - x))),
+            None => {}
+        }
+    }
+
     // ------------------------------------------------------------ devices
 
     /// The device a strip uses, and the menu to choose another.
-    pub(super) fn device_button(&self, i: usize, source: bool, f: &Frame, p: &Palette, cx: &Context<Self>) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn device_button(&self, i: usize, source: bool, what: &str, size: f32, f: &Frame, p: &Palette, cx: &Context<Self>) -> Stateful<Div> {
         let strip = f.config.studio.strip(i);
         let id = if source { &strip.source } else { &strip.output };
         let name = if id == VIRTUAL_MIC {
@@ -255,38 +424,10 @@ impl MixerWindow {
         } else {
             f.devices.iter().find(|d| d.id == *id).map_or("Disconnected", |d| d.name.as_str())
         };
-        let open = self.studio.picker == Some((i, source));
-        div()
-            .relative()
-            .flex()
-            .min_w_0()
-            .child(
-                press(SharedString::from(format!("device-{i}-{source}")), p)
-                    .aria_label(format!("Device: {name}"))
-                    .flex_shrink_1()
-                    .min_w_0()
-                    .max_w(px(320.))
-                    .h(px(28.))
-                    .gap(px(5.))
-                    .rounded(px(8.))
-                    .text_size(px(14.))
-                    .text_color(p.sub)
-                    .child(div().min_w_0().truncate().child(name.to_string()))
-                    .child(icon("icons/chevron-down.svg", p.sub, 14.))
-                    .on_click(Self::on(cx, move |t| t.studio.picker = (!open).then_some((i, source)))),
-            )
-            .when(open, |el| {
-                el.child(
-                    div().absolute().left(px(-8.)).top(px(32.)).child(
-                        deferred(anchored().snap_to_window_with_margin(px(8.)).child(self.device_menu(i, source, f, p, cx)))
-                            .with_priority(2),
-                    ),
-                )
-            })
-            .into_any_element()
+        self.dropdown(what, name.to_string(), Menu::Device(i, source), size, p, cx)
     }
 
-    fn device_menu(&self, i: usize, source: bool, f: &Frame, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn device_menu(&self, i: usize, source: bool, f: &Frame, p: &Palette, cx: &Context<Self>) -> AnyElement {
         let input = i == MIC && source;
         let hint = match (i == MIC, source) {
             _ if i == HEADSET => "Each output has its own EQ, for everything it plays. This does not change where your apps play.",
@@ -319,64 +460,43 @@ impl MixerWindow {
             }
             choices.push((d.id.clone(), d.name.clone()))
         }
-        let over = p.hi;
-        let ring = ring(p);
         v_flex()
-            .id("devices")
-            .occlude()
-            .relative()
-            .w(px(300.))
-            .p(px(6.))
-            .rounded(px(16.))
-            .bg(p.pop)
-            .text_color(p.ink)
-            .text_size(px(14.))
-            .shadow_lg()
-            .child(v_flex().id("choices").max_h(px(300.)).overflow_y_scroll().children(choices.into_iter().enumerate().map(
-                |(j, (id, name))| {
-                    let ring = ring.clone();
-                    let on = id == *current;
-                    let equalized = i == HEADSET && f.has_engine(&id);
-                    press(("endpoint", j), p)
-                        .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                        .w_full()
-                        .justify_start()
-                        .gap(px(8.))
-                        .min_h(px(42.))
-                        .px(px(12.))
-                        .rounded(px(11.))
-                        .hover(move |s| s.bg(over))
-                        .focus_visible(move |s| s.shadow(ring.into_iter().map(|r| BoxShadow { inset: true, ..r }).collect()))
-                        .child(div().flex_1().min_w_0().truncate().child(name))
-                        .when(equalized, |el| el.child(div().flex_none().text_size(px(13.)).text_color(p.sub).child("EQ")))
-                        .when(on, |el| el.child(icon("icons/check.svg", p.ink, 16.)))
-                        .on_click(Self::on(cx, move |t| {
-                            t.change(|c| {
-                                if i == HEADSET {
-                                    c.studio.choose_output(&id);
-                                    return;
-                                }
-                                let strip = c.studio.strip_mut(i);
-                                if source {
-                                    strip.source = id.clone()
-                                } else {
-                                    strip.output = id.clone()
-                                }
-                                if i == MIC && !source && id != VIRTUAL_MIC {
-                                    c.studio.voice.always_stream = false;
-                                }
-                            });
-                            if i == MIC {
-                                t.shared.lock().monitor_until = None
-                            }
-                            t.studio.picker = None;
-                        }))
-                },
-            )))
+            .child(v_flex().id("choices").max_h(px(270.)).overflow_y_scroll().children(choices.into_iter().enumerate().map(|(j, (id, name))| {
+                let on = id == *current;
+                let equalized = (i == HEADSET || input) && f.has_engine(&id);
+                self.item(j, on, p, cx, move |t, _, cx| {
+                    let before = t.studio.gains(&t.shared.lock().config.studio.strip(i).eq, cx).0;
+                    t.change(|c| {
+                        if i == HEADSET {
+                            c.studio.choose_output(&id);
+                            return;
+                        }
+                        let strip = c.studio.strip_mut(i);
+                        if source {
+                            strip.source = id.clone()
+                        } else {
+                            strip.output = id.clone()
+                        }
+                        if i == MIC && !source && id != VIRTUAL_MIC {
+                            c.studio.voice.always_stream = false;
+                        }
+                    });
+                    if i == HEADSET {
+                        t.studio.gliding = Some((before, std::time::Instant::now()));
+                    }
+                    if i == MIC {
+                        t.shared.lock().monitor_until = None
+                    }
+                })
+                .child(cut(name).flex_1())
+                .when(equalized, |el| el.child(words("EQ", 11., p.dim).flex_none()))
+                // (room for the tick)
+                .when(on, |el| el.pr(px(28.)))
+            })))
             .when(!hint.is_empty(), |el| {
-                el.child(note(hint, p).mt(px(4.)).pt(px(8.)).pb(px(6.)).px(px(12.)).border_t_1().border_color(p.hi).text_size(px(13.)))
+                el.child(words(hint, 11.5, p.sub).mt(px(5.)).pt(px(7.)).pb(px(4.)).px(px(8.)).border_t_1().border_color(p.line))
             })
-            .with_animation("open", entrance(0.7, 0), |el, t| el.opacity(t).top(px(-6. * (1. - t))))
+            .into_any_element()
     }
 
     // ------------------------------------------------------------ the microphone in the Mixer
@@ -396,7 +516,7 @@ impl MixerWindow {
                 note: String::new(),
             },
             None => MicNow {
-                slider: &self.studio.sliders[1],
+                slider: &self.studio.send,
                 device: None,
                 volume: v.volume,
                 muted: v.muted,
@@ -414,99 +534,79 @@ impl MixerWindow {
         }))
     }
 
-    pub(super) fn mic_column(&self, width: f32, f: &Frame, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let v = &f.config.studio.voice;
-        let color = p.color(Tone::Mic);
-        let now = self.mic_now(f);
-        let note = if now.note.is_empty() && now.muted { format!("Set to {:.0}%", now.volume * 100.) } else { now.note.clone() };
-        let narrow = width < 165.;
-        let over = p.hi;
-        card(p.tint(Tone::Mic))
-            .flex_1()
-            .child(self.column_head(
-                "Mic",
-                self.mic_mute("mute-mic", &now, p, cx),
-                self.device_button(MIC, true, f, p, cx),
-                (!now.muted).then_some(now.volume),
-                note,
-                color,
-                width,
-                p,
-            ))
-            .child(fader(
-                now.slider,
-                if now.device.is_some() { "Windows microphone level" } else { "Microphone volume" },
-                Level {
-                    at: now.volume,
-                    live: if now.muted { 0. } else { now.volume * now.peak.sqrt().min(1.) },
-                    color,
-                    ink: p.ink,
-                    off: now.muted,
-                },
-                4,
-                170.,
-                p,
-            ))
-            .child(
-                self.tail(4)
-                    .text_size(px(14.))
-                    .child(
-                        wide_toggle("suppression", "Noise cancellation", v.suppression, narrow, p)
-                            .on_click(Self::flip(cx, |s| s.voice.suppression = !s.voice.suppression)),
-                    )
-                    .child(wide_toggle("gate", "Noise gate", v.gate, narrow, p).on_click(Self::flip(cx, |s| s.voice.gate = !s.voice.gate)))
-                    .child(
-                        press("edit-profile", p)
-                            .mx(px(-8.))
-                            .px(px(8.))
-                            .gap(px(6.))
-                            .min_h(px(40.))
-                            .rounded(px(12.))
-                            .hover(move |s| s.bg(over))
-                            .child("EQ")
-                            .child(div().flex_1().min_w_0().flex().justify_end().text_color(p.sub).child(
-                                div().min_w_0().truncate().child(f.config.studio.strips[MIC].eq.name.clone()),
-                            ))
-                            .child(icon("icons/chevron-right.svg", p.sub, 14.))
-                            .on_click(Self::on(cx, Self::open_mic_eq)),
-                    )
-                    .child(
-                        button("mic-settings", "Mic settings", p)
-                            .w_full()
-                            .h(px(40.))
-                            .px(px(8.))
-                            .rounded(px(14.))
-                            .on_click(Self::on(cx, |t| t.open(Page::Microphone))),
-                    ),
-            )
+    /// What moves the microphone's level: Windows' own where it can, as the other apps hear it.
+    fn mic_level(now: &MicNow, p: &Palette) -> Level {
+        Level { at: now.volume, live: Some(now.volume * now.peak.sqrt().min(1.)), color: p.color(Tone::Mic), off: now.muted }
     }
 
-    fn open_mic_eq(&mut self) {
-        self.studio.channel = MIC;
-        self.studio.band = 0;
-        self.open(Page::Equalizer);
+    pub(super) fn mic_column(&self, high: f32, f: &Frame, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let now = self.mic_now(f);
+        let mute = self.mic_mute("mute-mic", &now, p, cx);
+        self.column(MIC, "Mic", now.slider, Self::mic_level(&now, p), false, mute, high, p, cx).into_any_element()
+    }
+
+    /// Under the faders, with the microphone chosen.
+    pub(super) fn mic_strip(&self, f: &Frame, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let voice = &f.config.studio.voice;
+        v_flex()
+            .child(
+                h_flex()
+                    .h(px(30.))
+                    .gap(px(8.))
+                    .child(dot(p.color(Tone::Mic), 8.))
+                    .child(words("Input", 12., p.ink).flex_none())
+                    .child(words(self.mic_now(f).note, 12., p.dim).flex_1().min_w_0().truncate())
+                    .child(self.device_button(MIC, true, "Input", 12., f, p, cx)),
+            )
+            .child(
+                h_flex()
+                    .h(px(42.))
+                    .pl(px(16.))
+                    .gap(px(16.))
+                    .justify_between()
+                    .child(Switch::small("Noise cancellation", voice.suppression).show("suppression", p).on_click(Self::flip(cx, |s| {
+                        s.voice.suppression = !s.voice.suppression
+                    })))
+                    .child(Switch::small("Noise gate", voice.gate).show("gate", p).on_click(Self::flip(cx, |s| s.voice.gate = !s.voice.gate)))
+                    .child(self.mic_eq_link(f, p, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// The microphone's EQ by name, which leads to it.
+    fn mic_eq_link(&self, f: &Frame, p: &Palette, cx: &Context<Self>) -> Stateful<Div> {
+        let name = f.config.studio.strips[MIC].eq.name.clone();
+        quiet("mic-eq", p)
+            .aria_label(format!("The microphone's EQ: {name}"))
+            .flex_shrink_1()
+            .min_w_0()
+            .h(px(26.))
+            .px(px(5.))
+            .mx(px(-5.))
+            .gap(px(4.))
+            .text_size(px(12.))
+            .child("EQ")
+            .child(cut(name).text_color(p.sub))
+            .child(icon("icons/chevron-right.svg", p.sub, 13.))
+            .on_click(Self::on(cx, |t| {
+                t.studio.channel = MIC;
+                t.studio.band = 0;
+                t.open(Page::Equalizer);
+            }))
     }
 
     // ------------------------------------------------------------ the Equalizer page
 
     fn channel_tabs(&self, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
         const CHANNELS: [usize; 2] = [HEADSET, MIC];
-        Segments {
-            id: "channel",
-            names: CHANNELS.map(|i| NAMES[i]),
-            at: (self.studio.channel == MIC) as usize,
-            width: 96.,
-            back: p.panel,
-            fill: p.color(tone(self.studio.channel)),
-            ink: p.on,
-        }
-        .show(p, cx, |t, i, _, cx| {
-            if t.studio.channel != CHANNELS[i] {
-                let shown = t.studio.gains(&t.shared.lock().config.studio.strip(t.studio.channel).eq, cx).0;
-                t.studio.gliding = Some((shown, std::time::Instant::now()));
-                t.studio.channel = CHANNELS[i];
-            }
-        })
+        Segments { id: "channel", names: CHANNELS.map(|i| NAMES[i]), at: (self.studio.channel == MIC) as usize, width: 136. }
+            .show(p, cx, |t, i, _, cx| {
+                if t.studio.channel != CHANNELS[i] {
+                    let shown = t.studio.gains(&t.shared.lock().config.studio.strip(t.studio.channel).eq, cx).0;
+                    t.studio.gliding = Some((shown, std::time::Instant::now()));
+                    t.studio.channel = CHANNELS[i];
+                }
+            })
     }
 
     /// Follows the pointer in the graph. A press takes hold of the band under it.
@@ -520,10 +620,11 @@ impl MixerWindow {
             let x = (at.x - area.origin.x) / area.size.width;
             self.studio.band = ((x * 10.).max(0.) as usize).min(9);
             let reach = self.studio.reach(&self.shared.lock().config.studio.strip(i).eq);
-            self.studio.held = Some(reach);
+            self.studio.held = Some(Held::Band(reach));
             self.studio.gliding = None;
         }
-        let (Some(reach), b) = (self.studio.held, self.studio.band) else { return };
+        let Some(Held::Band(reach)) = self.studio.held else { return };
+        let b = self.studio.band;
         let up = (0.5 - ((at.y - area.origin.y) / area.size.height).clamp(0., 1.)) / PLAY;
         let db = (up * reach * 2.).round().clamp(-reach * 2., reach * 2.) / 2.;
         self.change(|c| {
@@ -535,60 +636,73 @@ impl MixerWindow {
         });
     }
 
-    fn graph(&self, eq: &Equalizer, gains: [f32; 10], reach: f32, color: Hsla, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
+    fn graph(&self, eq: &Equalizer, gains: [f32; 10], reach: f32, color: Hsla, p: &Palette, cx: &Context<Self>) -> Stateful<Div> {
         let mut bands = eq.bands;
         for (band, db) in bands.iter_mut().zip(gains) {
             band.db = db
         }
-        let filters = bands.map(Coeff::new);
-        let height = move |hz: f32| {
-            let db: f32 = filters.iter().map(|c| c.response(hz)).sum();
-            0.5 - (db / reach).clamp(-1., 1.) * PLAY
-        };
+        let db = curve(bands);
+        let height = move |db: f32| 0.5 - (db / reach).clamp(-1., 1.) * PLAY;
         let selected = self.studio.band;
-        let hz = eq.bands[selected].hz;
-        let ink = p.ink;
-        let edge = |text: String| div().absolute().left(px(10.)).text_size(px(13.)).text_color(p.sub).child(text);
+        let chosen = &eq.bands[selected];
+        // A band that was moved away from its column shows where it works.
+        let moved = (chosen.hz / rustymix_sound::HZ[selected]).log2().abs() > 0.12;
+        let x = along(chosen.hz);
+        let mark = moved.then(|| (x, height(db(x))));
+        let (line, axis) = (p.line, p.track);
+        let edge = |text: String| words(text, 10.5, p.dim).absolute().left(px(8.));
+        let columns = gains.into_iter().enumerate().map(|(b, db)| {
+            let on = b == selected;
+            let (top, wide) = (height(db), if on { 22. } else { 18. });
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .when(on, |el| el.bg(p.tile))
+                .child(
+                    div()
+                        .absolute()
+                        .left(relative(0.5))
+                        .ml(px(-1.5))
+                        .w(px(3.))
+                        .rounded(px(1.5))
+                        .top(relative(top.min(0.5)))
+                        .h(relative((top - 0.5).abs()))
+                        .bg(color.opacity(if on { 1. } else { 0.6 })),
+                )
+                .child(knob(p).left(relative(0.5)).ml(px(-wide / 2.)).top(relative(top)).mt(px(-4.)).w(px(wide)).h(px(8.)).rounded(px(4.)))
+        });
         div()
             .id("graph")
-            .relative()
-            .flex_1()
-            .min_h(px(230.))
-            .overflow_hidden()
-            .bg(p.well)
-            .cursor_pointer()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .cursor_ns_resize()
             .child(measure(self.studio.graph_bounds.clone()))
-            .child(h_flex().absolute().top_0().left_0().size_full().items_stretch().gap(px(3.)).children(gains.into_iter().enumerate().map(
-                |(b, db)| {
-                    let on = b == selected;
-                    let part = (db.abs() / reach).min(1.) * PLAY;
-                    div().relative().flex_1().min_w_0().when(on, |el| el.bg(p.hi)).child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .top(relative(if db > 0. { 0.5 - part } else { 0.5 }))
-                            .h(relative(part))
-                            .bg(color.opacity(if on { 0.8 } else { 0.5 })),
-                    )
-                },
-            )))
-            .child(div().absolute().left_0().right_0().top(relative(0.5)).h(px(1.)).bg(p.track))
             .child(
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, _| {
-                        let mut line = PathBuilder::stroke(px(4.));
-                        for j in 0..=160 {
-                            let x = j as f32 / 160.;
-                            let at = point(
-                                bounds.origin.x + bounds.size.width * x,
-                                bounds.origin.y + bounds.size.height * height((LOWEST * 2f32.powf(x * 10.)).min(20000.)),
-                            );
-                            if j == 0 { line.move_to(at) } else { line.line_to(at) }
+                        let Size { width, height: tall } = bounds.size;
+                        let at = |x: f32, y: f32| point(bounds.origin.x + width * x, bounds.origin.y + tall * y);
+                        for (db, color) in [(reach / 2., line), (0., axis), (-reach / 2., line)] {
+                            window.paint_quad(fill(Bounds::new(at(0., height(db)), size(width, px(1.))), color));
                         }
-                        if let Ok(path) = line.build() {
-                            window.paint_path(path, ink)
+                        let points: Vec<_> = (0..=160).map(|j| j as f32 / 160.).map(|x| at(x, height(db(x)))).collect();
+                        let mut under = PathBuilder::fill();
+                        under.move_to(at(0., 0.5));
+                        points.iter().for_each(|to| under.line_to(*to));
+                        under.line_to(at(1., 0.5));
+                        under.close();
+                        let mut over = PathBuilder::stroke(px(1.75));
+                        over.move_to(points[0]);
+                        points[1..].iter().for_each(|to| over.line_to(*to));
+                        for (path, strength) in [(under.build(), 0.13), (over.build(), 1.)] {
+                            if let Ok(path) = path {
+                                window.paint_path(path, color.opacity(strength))
+                            }
                         }
                     },
                 )
@@ -597,21 +711,13 @@ impl MixerWindow {
                 .left_0()
                 .size_full(),
             )
-            .child(
-                div()
-                    .absolute()
-                    .left(relative(along(hz)))
-                    .top(relative(height(hz)))
-                    .ml(px(-12.))
-                    .mt(px(-12.))
-                    .size(px(24.))
-                    .rounded_full()
-                    .border_3()
-                    .border_color(p.bg)
-                    .bg(p.ink),
-            )
-            .child(edge(format!("+{reach} dB")).top(px(8.)))
-            .child(edge(format!("−{reach} dB")).bottom(px(8.)))
+            .child(h_flex().absolute().top_0().left_0().size_full().children(columns))
+            .when_some(mark, |el, (x, y)| {
+                let dot = div().absolute().left(relative(x)).top(relative(y)).ml(px(-5.)).mt(px(-5.)).size(px(10.));
+                el.child(dot.rounded_full().border_2().border_color(color).bg(p.pop))
+            })
+            .child(edge(format!("+{reach} dB")).top(px(5.)))
+            .child(edge(format!("−{reach} dB")).bottom(px(5.)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|t, e: &MouseDownEvent, _, cx| {
@@ -619,19 +725,31 @@ impl MixerWindow {
                     cx.notify()
                 }),
             )
-            .on_mouse_move(cx.listener(|t, e: &MouseMoveEvent, _, cx| {
-                if t.studio.held.is_some() && e.dragging() {
-                    t.pull_band(e.position, false);
-                    cx.notify()
-                }
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|t, _, _, _| t.studio.held = None))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|t, _, _, _| t.studio.held = None))
     }
 
-    pub(super) fn eq_page(&mut self, f: &Frame, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn shape_menu(&self, f: &Frame, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let (i, b) = (self.studio.channel, self.studio.band);
+        let now = f.config.studio.strip(i).eq.bands[b].kind;
+        v_flex()
+            .children(KINDS.into_iter().enumerate().map(|(j, (kind, name))| {
+                self.item(j, kind == now, p, cx, move |t, _, _| {
+                    t.change(|c| {
+                        let eq = &mut c.studio.strip_mut(i).eq;
+                        if eq.bands[b].kind != kind {
+                            eq.name = "Custom".into();
+                            eq.bands[b].kind = kind
+                        }
+                    })
+                })
+                .child(name)
+            }))
+            .into_any_element()
+    }
+
+    pub(super) fn eq_page(&mut self, f: &Frame, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let i = self.studio.channel;
         let b = self.studio.band;
+        let mic = i == MIC;
         let strip = f.config.studio.strip(i);
         let eq = &strip.eq;
         let color = p.color(tone(i));
@@ -639,268 +757,300 @@ impl MixerWindow {
         if moving {
             window.request_animation_frame()
         }
-        let kinds = [Filter::Peak, Filter::LowShelf, Filter::HighShelf];
-        v_flex()
+        let there = f.engine[mic as usize] != Health::Absent && !f.setting_up;
+        let shape = KINDS.iter().find(|k| k.0 == eq.bands[b].kind).map_or("", |k| k.1);
+        let shape = quiet("shape", p)
+            .aria_label(format!("Shape: {shape}"))
             .flex_1()
-            .gap(px(14.))
-            .child(
-                heading("Equalizer")
-                    .child(self.channel_tabs(p, cx))
-                    .child(div().flex_1())
-                    .child(button("browse", "Browse profiles", p).on_click(Self::on(cx, |t| t.open(Page::Profiles)))),
-            )
-            .child(self.engine_strip(i, f, p, cx))
-            .child(
-                card(p.tint(tone(i)))
-                    .flex_1()
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            .flex_wrap()
-                            .gap_x(px(18.))
-                            .gap_y(px(10.))
-                            .pt(px(16.))
-                            .pb(px(14.))
-                            .pl(px(20.))
-                            .pr(px(18.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(200.))
-                                    .truncate()
-                                    .text_size(px(34.))
-                                    .line_height(px(40.))
-                                    .font_bold()
-                                    .text_color(color)
-                                    .child(eq.name.clone()),
-                            )
-                            .child(toggle("bypass", "Bypass EQ", strip.bypass, p).on_click(Self::flip(cx, move |s| {
-                                let strip = s.strip_mut(i);
-                                strip.bypass = !strip.bypass
-                            })))
-                            .child(button("save-copy", "Save copy", p).on_click(Self::flip(cx, move |s| {
-                                let mut copy = s.strip(i).eq.clone();
-                                let number = (1..).find(|j| !s.library.contains_key(&format!("{} mix {j}", NAMES[i]))).unwrap();
-                                copy.name = format!("{} mix {number}", NAMES[i]);
-                                s.library.insert(copy.name.clone(), copy.clone());
-                                s.strip_mut(i).eq = copy;
-                            }))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .when(strip.bypass, |el| el.opacity(0.3))
-                            .child(self.graph(eq, gains, self.studio.reach(eq), color, p, cx)),
-                    )
-                    .child(h_flex().flex_none().gap(px(3.)).children(eq.bands.iter().enumerate().map(|(j, band)| {
-                        let (on, over) = (j == b, p.hi);
-                        press(("band", j), p)
-                            .aria_label(format!("Band {}, {}", j + 1, hertz(band.hz)))
-                            .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                            .flex_1()
-                            .flex_shrink_1()
-                            .min_w_0()
-                            .h(px(52.))
-                            .flex_col()
-                            .text_size(px(14.))
-                            .line_height(px(18.))
-                            .when(on, |el| el.bg(p.ink).text_color(p.bg))
-                            .when(!on, |el| el.hover(move |s| s.bg(over)))
-                            .child(div().font_bold().child(signed(band.db)))
-                            .child(hertz(band.hz))
-                            .on_click(Self::on(cx, move |t| t.studio.band = j))
-                    })))
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            .flex_wrap()
-                            .gap_x(px(26.))
-                            .gap_y(px(12.))
-                            .pt(px(16.))
-                            .px(px(20.))
-                            .pb(px(18.))
-                            .children((2..6).map(|k| self.param(k, f, color, p, cx)))
-                            .child(
-                                Segments {
-                                    id: "shape",
-                                    names: ["Peak", "Low shelf", "High shelf"],
-                                    at: kinds.iter().position(|k| *k == eq.bands[b].kind).unwrap_or(0),
-                                    width: 90.,
-                                    back: p.well,
-                                    fill: p.ink,
-                                    ink: p.bg,
-                                }
-                                .show(p, cx, move |t, k, _, _| {
-                                    let (i, b) = (t.studio.channel, t.studio.band);
-                                    t.change(|c| {
-                                        let eq = &mut c.studio.strip_mut(i).eq;
-                                        eq.name = "Custom".into();
-                                        eq.bands[b].kind = kinds[k]
-                                    })
-                                }),
-                            ),
-                    ),
-            )
-            .when(i != MIC, |el| {
-                el.child(
-                    panel(p)
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_x(px(30.))
-                        .gap_y(px(12.))
-                        .py(px(14.))
-                        .px(px(20.))
-                        .child(self.param(6, f, color, p, cx))
-                        .child(self.param(7, f, color, p, cx))
-                        .child(toggle("smart", "Smart volume", strip.smart, p).on_click(Self::flip(cx, move |s| {
-                            let strip = s.strip_mut(i);
-                            strip.smart = !strip.smart
-                        }))),
-                )
-            })
-    }
-
-    /// The engine inside Windows on the headset or the microphone: putting it there, how it is doing, taking it out.
-    fn engine_strip(&self, i: usize, f: &Frame, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let mic = i == MIC;
-        let chosen = if mic { f.config.studio.strips[MIC].source.clone() } else { f.config.studio.headset.output.clone() };
-        let what = if mic { "the microphone" } else { "output EQ" };
-        let target = f.devices.iter().find(|d| d.id == chosen).or_else(|| {
-            chosen.is_empty().then(|| likely(&f.devices, mic)).flatten()
-        });
-        let others = !mic && f.devices.iter().any(|d| !d.input && d.id != chosen && f.has_engine(&d.id));
-        let health = &f.engine[mic as usize];
-        // how it is, more about that, and what can be done
-        let (light, text, more, action): (_, String, String, Option<String>) = match health {
-            _ if f.setting_up => (p.track, "Waiting for Windows".into(), "The sound stops for a few seconds.".into(), None),
-            Health::Absent => match target {
-                Some(d) => (
-                    p.track,
-                    "Not set up yet".into(),
-                    format!(
-                        "Set it up once for {}. {}Windows asks for permission, and the sound stops for a few seconds. \
-                         An app that stays silent afterwards needs a restart.",
-                        d.name,
-                        if others { "Your other outputs keep their EQ. " } else { "" }
-                    ),
-                    Some(format!("Set up {what}")),
-                ),
-                None if chosen.is_empty() => {
-                    (p.track, format!("Choose your {} first", if mic { "microphone" } else { "output" }), String::new(), None)
-                }
-                None => (p.track, "Connect the device to set it up".into(), String::new(), None),
-            },
-            Health::Waiting => (p.ok(), "Set up. It starts with the next sound".into(), String::new(), None),
-            Health::Working(s) => (
-                p.ok(),
-                format!("On, at {} kHz", s.rate as f32 / 1000.),
-                if s.lost_effect { "The device's own effect could not be started with it.".into() } else { String::new() },
-                None,
-            ),
-            Health::Outdated => {
-                (p.ok(), "On".into(), "This version of RustyMix brings a newer engine.".into(), Some("Update".into()))
-            }
-            Health::Broken(why) => (p.danger, "Off".into(), format!("{why}."), Some("Set up again".into())),
-        };
-        let target = target.map(|d| d.id.clone());
-        let there = *health != Health::Absent && !f.setting_up;
-        let small = |b: Stateful<Div>| b.h(px(40.)).px(px(18.)).rounded(px(20.)).text_size(px(14.));
-        panel(p)
-            .rounded(px(28.))
-            .py(px(8.))
-            .pl(px(20.))
-            .pr(px(8.))
-            .flex()
+            .min_w_0()
+            .h(px(46.))
+            .pt(px(4.))
+            .pl(px(8.))
+            .pr(px(6.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(p.line)
             .flex_col()
+            .items_stretch()
+            .child(words("Shape", 11., p.dim))
             .child(
                 h_flex()
-                    .flex_wrap()
-                    .min_h(px(40.))
-                    .gap_x(px(18.))
-                    .gap_y(px(4.))
-                    .child(div().font_bold().child(NAMES[i]))
-                    // (the Microphone page has its own)
-                    .when(self.page == Page::Equalizer, |el| el.child(self.device_button(i, mic, f, p, cx)))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w(px(160.))
-                            .gap(px(8.))
-                            .text_color(p.sub)
-                            .child(dot(light))
-                            .child(div().min_w_0().truncate().child(text)),
-                    )
-                    .child(h_flex().flex_none().gap(px(18.)).ml_auto()
-                    .when(there, |el| {
-                        el.child(
-                            toggle("keep", "Keep on when closed", f.config.studio.keep_engine, p)
-                                .text_size(px(14.))
-                                .on_click(Self::flip(cx, |s| s.keep_engine = !s.keep_engine)),
-                        )
-                    })
-                    .when_some(action, |el, label| {
-                        el.child(small(filled(("engine", i), label, p.ink, p.bg, p)).on_click(Self::on(cx, move |t| {
-                            let Some(id) = target.clone() else { return };
-                            t.change(|c| {
-                                let s = &mut c.studio;
-                                if !mic {
-                                    s.choose_output(&id);
-                                    return;
-                                }
-                                // Discord then hears the microphone itself: nothing to send anywhere.
-                                s.strips[MIC].source = id.clone();
-                                s.strips[MIC].output.clear();
-                                s.voice.muted = false;
-                                s.voice.suppression |= !(s.voice.gate || s.voice.compress);
-                            });
-                            crate::setup::request(t.shared.clone(), id, true)
-                        })))
-                    })
-                    .when(there, |el| {
-                        let label = if mic { "Remove from microphone" } else { "Remove output EQ" };
-                        el.child(small(button(("engine-out", i), label, p)).on_click(Self::on(cx, move |t| {
-                            crate::setup::request(t.shared.clone(), chosen.clone(), false)
-                        })))
-                    })),
+                    .justify_between()
+                    .child(words(shape, 12., p.ink).line_height(px(18.)).font_semibold())
+                    .child(icon("icons/chevron-down.svg", p.sub, 12.)),
+            );
+        let over = p.hover;
+        self.scrolling()
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h(px(48.))
+                    .gap(px(14.))
+                    .child(self.channel_tabs(p, cx))
+                    .child(div().flex().flex_1().min_w_0().child(self.device_button(i, mic, NAMES[i], 12., f, p, cx)))
+                    .child(self.engine_status(i, f, p, cx)),
             )
-            .when(!more.is_empty(), |el| el.child(note(more, p).pb(px(6.)).pr(px(12.))))
-            .when_some(f.setup_error.clone(), |el, e| el.child(note(e, p).text_color(p.danger).pb(px(6.)).pr(px(12.))))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h(px(34.))
+                    .gap(px(14.))
+                    .child(
+                        div().flex().flex_1().min_w_0().child(
+                            quiet("browse", p)
+                                .aria_label(format!("Profiles, now {}", eq.name))
+                                .flex_shrink_1()
+                                .min_w_0()
+                                .h(px(28.))
+                                .px(px(5.))
+                                .ml(px(-5.))
+                                .gap(px(4.))
+                                .child(cut(eq.name.clone()).text_size(px(15.)).line_height(px(20.)).font_semibold())
+                                .child(icon("icons/chevron-right.svg", p.sub, 14.))
+                                .on_click(Self::on(cx, |t| t.open(Page::Profiles))),
+                        ),
+                    )
+                    .child(Switch::small("Bypass EQ", strip.bypass).show("bypass", p).on_click(Self::flip(cx, move |s| {
+                        let strip = s.strip_mut(i);
+                        strip.bypass = !strip.bypass
+                    })))
+                    .child(small("save-copy", "Save copy", p).on_click(Self::flip(cx, move |s| {
+                        let mut copy = s.strip(i).eq.clone();
+                        let number = (1..).find(|j| !s.library.contains_key(&format!("{} mix {j}", NAMES[i]))).unwrap();
+                        copy.name = format!("{} mix {number}", NAMES[i]);
+                        s.library.insert(copy.name.clone(), copy.clone());
+                        s.strip_mut(i).eq = copy;
+                    }))),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .h(px(GRAPH))
+                    .mt(px(4.))
+                    .rounded(px(9.))
+                    .overflow_hidden()
+                    .bg(p.well)
+                    .child(self.graph(eq, gains, self.studio.reach(eq), color, p, cx).when(strip.bypass || !there, |el| el.opacity(0.32)))
+                    .when_some(self.engine_card(i, f, p, cx), |el, card| {
+                        // (a click on the card must not reach the graph under it)
+                        el.child(h_flex().absolute().top_0().left_0().size_full().justify_center().child(card.id("card").occlude().w(px(350.))))
+                    }),
+            )
+            .child(h_flex().flex_none().mt(px(4.)).children(eq.bands.iter().enumerate().map(|(j, band)| {
+                let on = j == b;
+                press(("band", j), p)
+                    .aria_label(format!("Band {}, {}", j + 1, hertz(band.hz)))
+                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                    .flex_1()
+                    .flex_shrink_1()
+                    .min_w_0()
+                    .h(px(38.))
+                    .rounded(px(7.))
+                    .flex_col()
+                    .justify_center()
+                    .when(on, |el| el.bg(p.tile))
+                    .when(!on, |el| el.hover(move |s| s.bg(over)))
+                    .child(words(signed(gains[j]), 12., p.ink).font_semibold())
+                    .child(words(hertz(band.hz), 10.5, p.dim))
+                    .on_click(Self::on(cx, move |t| t.studio.band = j))
+            })))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .mt(px(8.))
+                    .gap(px(6.))
+                    .children([Knob::Frequency, Knob::Gain, Knob::Q].map(|k| self.number_box(k, f, color, p, cx)))
+                    .child(self.opens(shape, Menu::Shape, cx))
+                    .child(self.number_box(Knob::Preamp, f, color, p, cx)),
+            )
+            .when(!mic, |el| {
+                el.child(
+                    h_flex()
+                        .flex_none()
+                        .mt(px(6.))
+                        .gap(px(6.))
+                        .children([Knob::Width, Knob::Boost].map(|k| self.number_box(k, f, color, p, cx)))
+                        // (as wide as the three boxes above it)
+                        .child(div().flex().flex_none().w(px((456. - 4. * 6.) / 5. * 3. + 2. * 6.)).pl(px(9.)).child(
+                            Switch::small("Smart volume", strip.smart).show("smart", p).on_click(Self::flip(cx, move |s| {
+                                let strip = s.strip_mut(i);
+                                strip.smart = !strip.smart
+                            })),
+                        )),
+                )
+            })
+            .pb(px(8.))
+    }
+
+    // ------------------------------------------------------------ the engine inside Windows
+
+    /// Its light and a word or two. Where it is set up they open the menu to turn it off.
+    fn engine_status(&self, i: usize, f: &Frame, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let health = &f.engine[(i == MIC) as usize];
+        let (light, short, _, _) = engine_state(health, f.setting_up, p);
+        let there = *health != Health::Absent && !f.setting_up;
+        let content = |el: Stateful<Div>| el.h(px(26.)).gap(px(7.)).child(dot(light, 7.)).child(words(short, 12., p.sub));
+        if !there {
+            return content(div().id("engine").flex().flex_none().items_center()).into_any_element();
+        }
+        let el = content(quiet("engine", p)).px(px(5.)).mx(px(-5.)).child(icon("icons/chevron-down.svg", p.sub, 12.));
+        self.opens(el, Menu::Engine(i), cx).into_any_element()
+    }
+
+    pub(super) fn engine_menu(&self, i: usize, f: &Frame, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let mic = i == MIC;
+        let health = &f.engine[mic as usize];
+        let (light, _, full, more) = engine_state(health, f.setting_up, p);
+        let again = match health {
+            Health::Outdated => Some("Update"),
+            Health::Broken(_) => Some("Set up again"),
+            _ => None,
+        };
+        v_flex()
+            .items_start()
+            .gap(px(7.))
+            .pt(px(6.))
+            .pb(px(7.))
+            .px(px(8.))
+            .child(h_flex().gap(px(8.)).child(dot(light, 7.)).child(words(full, 12., p.ink).font_semibold()))
+            .when(!more.is_empty(), |el| el.child(words(more, 12., p.sub)))
+            .when_some(again, |el, name| el.child(self.set_up_button(i, name.into(), f, p, cx)))
+            .child(
+                Switch::small("Keep on when closed", f.config.studio.keep_engine)
+                    .show("keep", p)
+                    .on_click(Self::flip(cx, |s| s.keep_engine = !s.keep_engine)),
+            )
+            .child(self.remove_button(i, f, p, cx))
+            .into_any_element()
+    }
+
+    /// The chosen device, or the one in use where none is chosen yet.
+    fn engine_target<'a>(&self, i: usize, f: &'a Frame) -> Option<&'a Device> {
+        let mic = i == MIC;
+        let chosen = if mic { &f.config.studio.strips[MIC].source } else { &f.config.studio.headset.output };
+        f.devices.iter().find(|d| d.id == *chosen).or_else(|| chosen.is_empty().then(|| likely(&f.devices, mic)).flatten())
+    }
+
+    fn set_up_button(&self, i: usize, name: String, f: &Frame, p: &Palette, cx: &Context<Self>) -> Stateful<Div> {
+        let target = self.engine_target(i, f).map(|d| d.id.clone());
+        filled(("engine-in", i), name, p.accent, p.on_accent, p).on_click(cx.listener(move |t, _, window, cx| {
+            let Some(id) = target.clone() else { return };
+            t.close_menu(window, cx);
+            t.change(|c| {
+                let s = &mut c.studio;
+                if i != MIC {
+                    s.choose_output(&id);
+                    return;
+                }
+                // Discord then hears the microphone itself: nothing to send anywhere.
+                s.strips[MIC].source = id.clone();
+                s.strips[MIC].output.clear();
+                s.voice.muted = false;
+                s.voice.suppression |= !(s.voice.gate || s.voice.compress);
+            });
+            crate::setup::request(t.shared.clone(), id, true);
+            cx.notify()
+        }))
+    }
+
+    fn remove_button(&self, i: usize, f: &Frame, p: &Palette, cx: &Context<Self>) -> Stateful<Div> {
+        let studio = &f.config.studio;
+        let chosen = if i == MIC { studio.strips[MIC].source.clone() } else { studio.headset.output.clone() };
+        let name = if i == MIC { "Remove from microphone" } else { "Remove output EQ" };
+        small(("engine-out", i), name, p).on_click(cx.listener(move |t, _, window, cx| {
+            t.close_menu(window, cx);
+            crate::setup::request(t.shared.clone(), chosen.clone(), false);
+            cx.notify()
+        }))
+    }
+
+    /// What has to be said or done before the engine works on the output or the microphone, or why it did not.
+    fn engine_card(&self, i: usize, f: &Frame, p: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let mic = i == MIC;
+        let health = &f.engine[mic as usize];
+        let what = if mic { "Set up the microphone" } else { "Set up output EQ" };
+        let target = self.engine_target(i, f);
+        let card = || floating(p).items_start().gap(px(9.)).py(px(13.)).px(px(15.));
+        let title = |text: &'static str| words(text, 13., p.ink).font_semibold();
+        let ready = || self.set_up_button(i, what.into(), f, p, cx);
+        if f.setting_up {
+            return Some(card().w_auto().child(
+                h_flex()
+                    .gap(px(11.))
+                    .child(Spinner::new().color(p.accent))
+                    .child(v_flex().child(title("Waiting for Windows")).child(words("The sound stops for a few seconds.", 12., p.sub))),
+            ));
+        }
+        if let Some(e) = &f.setup_error {
+            return Some(card().child(title("That did not work")).child(words(e.clone(), 12., p.danger)).child(
+                h_flex().gap(px(8.)).when(*health == Health::Absent && target.is_some(), |el| el.child(ready())).child(
+                    small("engine-ok", "Close", p).h(px(28.)).on_click(Self::on(cx, |t| t.shared.lock().setup_error = None)),
+                ),
+            ));
+        }
+        match (health, target) {
+            (Health::Broken(why), _) => Some(card().child(title("Off")).child(words(format!("{why}."), 12., p.sub)).child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(self.set_up_button(i, "Set up again".into(), f, p, cx))
+                    .child(self.remove_button(i, f, p, cx).h(px(28.))),
+            )),
+            (Health::Absent, Some(d)) => {
+                let others = !mic && f.devices.iter().any(|o| !o.input && o.id != d.id && f.has_engine(&o.id));
+                let text = format!(
+                    "Set it up once for {}. {}Windows asks for permission, and the sound stops for a few seconds. \
+                     An app that stays silent afterwards needs a restart.",
+                    d.name,
+                    if others { "Your other outputs keep their EQ. " } else { "" }
+                );
+                Some(card().child(title("Not set up yet")).child(words(text, 12., p.sub)).child(ready()))
+            }
+            (Health::Absent, None) => {
+                let studio = &f.config.studio;
+                let none = if mic { studio.strips[MIC].source.is_empty() } else { studio.headset.output.is_empty() };
+                let text = match (none, mic) {
+                    (false, _) => "Connect the device to set it up",
+                    (_, true) => "Choose your microphone first",
+                    _ => "Choose your output first",
+                };
+                Some(card().child(words(text, 12., p.sub)))
+            }
+            _ => None,
+        }
     }
 
     /// What uninstalling does, asked in place.
     pub(super) fn uninstall_question(&self, f: &Frame, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let tile = || v_flex().relative().flex_none().items_start().gap(px(10.)).py(px(12.)).px(px(14.)).rounded(px(9.)).bg(p.tile);
         if f.setting_up {
-            return note("Waiting for Windows. RustyMix closes when it is done.", p).pb(px(16.)).into_any_element();
+            return tile().child(words("Waiting for Windows. RustyMix closes when it is done.", 12., p.sub)).into_any_element();
         }
         let missed = crate::uninstall::missed(&self.shared.lock());
         let program = std::env::current_exe().map(|e| e.display().to_string()).unwrap_or_default();
-        v_flex()
-            .relative()
-            .pt(px(4.))
-            .pb(px(16.))
-            .gap(px(12.))
-            .child(note(
+        tile()
+            .child(words(
                 format!(
                     "This deletes the output EQ and microphone processing, your settings, saved EQs and profiles, and {program}. \
                      Every app gets its own output back, and every open one its own volume. If the output EQ or the microphone is set up, Windows asks \
                      for permission and the sound stops for a few seconds."
                 ),
-                p,
+                12.,
+                p.sub,
             ))
             .when(!missed.is_empty(), |el| {
                 let more = if missed.len() > 6 { format!(" and {} more", missed.len() - 6) } else { String::new() };
-                el.child(note(
+                el.child(words(
                     format!(
                         "Not open now: {}{more}. Open them first, or Windows may keep the volume RustyMix gave them. \
                          You can also change it in Windows' Volume mixer later.",
                         missed.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
                     ),
-                    p,
+                    12.,
+                    p.sub,
                 ))
             })
-            .when_some(f.setup_error.clone(), |el, e| el.child(note(e, p).text_color(p.danger)))
+            .when_some(f.setup_error.clone(), |el, e| el.child(words(e, 12., p.danger)))
             .child(
                 h_flex()
                     .gap(px(8.))
@@ -908,15 +1058,15 @@ impl MixerWindow {
                         filled("uninstall-now", "Uninstall now", look::warning(), white(), p)
                             .on_click(Self::on(cx, |t| crate::uninstall::request(t.shared.clone()))),
                     )
-                    .child(button("uninstall-not", "Cancel", p).on_click(Self::on(cx, |t| t.uninstalling = false))),
+                    .child(small("uninstall-not", "Cancel", p).h(px(28.)).on_click(Self::on(cx, |t| t.uninstalling = false))),
             )
-            .with_animation("ask", entrance(0.7, 0), |el, t| el.opacity(t).top(px(-6. * (1. - t))))
+            .with_animation("ask", entrance(0.8), |el, t| el.opacity(t))
             .into_any_element()
     }
 
     // ------------------------------------------------------------ the Microphone page
 
-    pub(super) fn mic_page(&self, f: &Frame, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn mic_page(&self, f: &Frame, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let voice = &f.config.studio.voice;
         let mic = &f.config.studio.strips[MIC];
         let send = &mic.output;
@@ -952,237 +1102,182 @@ impl MixerWindow {
             },
             None => self.mic_now(f),
         };
+        let level = if now.device.is_some() { "Windows mic level" } else { "Microphone volume" };
         let state = if mic.source.is_empty() {
             "Select a mic to begin".to_string()
-        } else if voice.muted {
+        } else if voice.muted && !engine && !send.is_empty() {
             "Send muted".into()
         } else {
             f.status[MIC].clone()
         };
-        let input = card(p.tint(Tone::Mic))
+        let wave = h_flex()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .gap(px(3.))
+            .px(px(3.))
+            .when(now.muted, |el| el.opacity(0.4))
+            .children((0..WAVE).map(|j| {
+                // (the newest at the right)
+                let v = (j + self.studio.peaks.len()).checked_sub(WAVE).and_then(|k| self.studio.peaks.get(k)).copied().unwrap_or(0.);
+                div()
+                    .flex_1()
+                    .min_w(px(1.))
+                    .h(relative(0.05 + 0.8 * v.sqrt().min(1.)))
+                    .rounded(px(1.5))
+                    .bg(if v > 0.001 { color } else { p.track })
+            }));
+        let small_box = |k: Knob| self.number_box(k, f, color, p, cx).flex_none().w(px(104.));
+        type Set = fn(&mut crate::studio::Voice);
+        let tool = |id: &'static str, name: &'static str, k: Knob, on: bool, help: &'static str, set: Set| {
+            h_flex()
+                .flex_none()
+                .h(px(59.))
+                .gap(px(12.))
+                .border_t_1()
+                .border_color(p.line)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            Switch { name, on, size: 13., bold: true, wide: Some(TOOL) }
+                                .show(id, p)
+                                .on_click(Self::flip(cx, move |s| set(&mut s.voice))),
+                        )
+                        .child(words(help, 12., p.sub)),
+                )
+                .child(small_box(k).when(!on, |el| el.opacity(0.45)))
+        };
+        self.scrolling()
+            .pb(px(10.))
             .child(
                 h_flex()
-                    .items_start()
-                    .gap(px(12.))
-                    .pt(px(16.))
-                    .pl(px(20.))
-                    .pr(px(16.))
-                    .pb(px(12.))
+                    .flex_none()
+                    .h(px(48.))
+                    .gap(px(16.))
                     .child(
-                        v_flex()
+                        div()
+                            .flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_size(px(20.)).font_bold().child("Input"))
-                            .child(self.device_button(MIC, true, f, p, cx))
-                            .child(div().pt(px(6.)).text_size(px(60.)).line_height(px(60.)).font_bold().text_color(color).child(
-                                if now.muted { "Muted".to_string() } else { format!("{:.0}", now.volume * 100.) },
-                            ))
-                            .child(note(state, p).min_h(px(20.))),
+                            .child(self.device_button(MIC, true, "Input", 13., f, p, cx).font_semibold()),
                     )
-                    .child(self.mic_mute("mute-input", &now, p, cx)),
+                    .child(self.engine_status(MIC, f, p, cx))
+                    .child(self.mic_eq_link(f, p, cx).max_w(px(150.))),
+            )
+            // (with a cable chosen the microphone goes through that instead)
+            .when(send.is_empty() || engine || f.setting_up || f.setup_error.is_some(), |el| {
+                el.children(self.engine_card(MIC, f, p, cx).map(|card| card.flex_none().w_full().mb(px(12.))))
+            })
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .h(px(64.))
+                    .rounded(px(9.))
+                    .overflow_hidden()
+                    .bg(p.well)
+                    .child(wave)
+                    .when(!state.is_empty(), |el| el.child(words(state, 10.5, p.dim).absolute().left(px(8.)).top(px(4.)))),
             )
             .child(
-                div().relative().flex_1().min_h(px(120.)).bg(p.well).child(h_flex()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .gap(px(3.))
-                    .px(px(12.))
-                    .when(now.muted, |el| el.opacity(0.4))
-                    .children((0..WAVE).map(|j| {
-                        // (the newest at the right)
-                        let v = (j + self.studio.peaks.len()).checked_sub(WAVE).and_then(|k| self.studio.peaks.get(k)).copied();
-                        let v = v.unwrap_or(0.);
-                        div()
-                            .flex_1()
-                            .min_w(px(1.))
-                            .h(relative(0.03 + 0.87 * v.sqrt().min(1.)))
-                            .rounded(px(2.))
-                            .bg(if v > 0.001 { color } else { p.track })
-                    }))),
+                h_flex()
+                    .flex_none()
+                    .h(px(44.))
+                    .gap(px(10.))
+                    .child(words(level, 13., p.ink).flex_none().font_semibold())
+                    .child(self.mic_mute("mute-input", &now, p, cx))
+                    .child(slider(now.slider, level, Self::mic_level(&now, p), p))
+                    .child(value(if now.muted { "Off".into() } else { format!("{:.0}", now.volume * 100.) }, 13., p)),
             )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap(px(12.))
+                    .pb(px(12.))
+                    .child(
+                        small("test-mic", if f.monitor { "Stop test" } else { "Test for 10s" }, p)
+                            .w(px(92.))
+                            .h(px(28.))
+                            .when(f.monitor, |el| el.bg(p.tile))
+                            .on_click(Self::on(cx, |t| {
+                                let mut s = t.shared.lock();
+                                let now = std::time::Instant::now();
+                                s.monitor_until =
+                                    if s.monitor_until.is_some_and(|x| x > now) { None } else { Some(now + Duration::from_secs(10)) };
+                            })),
+                    )
+                    .child(words("Plays your microphone on the Windows default output. Use headphones.", 12., p.sub).flex_1().min_w_0())
+                    .child(small_box(Knob::Test)),
+            )
+            .child(tool(
+                "suppression",
+                "Noise cancellation",
+                Knob::Suppression,
+                voice.suppression,
+                "Removes fans, keys and other steady noise.",
+                |v| v.suppression = !v.suppression,
+            ))
+            .child(tool("gate", "Noise gate", Knob::Threshold, voice.gate, "Silent until you speak louder than this.", |v| v.gate = !v.gate))
+            .child(tool("compress", "Compressor", Knob::Ratio, voice.compress, "Evens out quiet and loud speech.", |v| {
+                v.compress = !v.compress
+            }))
             .child(
                 v_flex()
                     .flex_none()
-                    .gap(px(14.))
-                    .pt(px(16.))
-                    .px(px(20.))
-                    .pb(px(18.))
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_x(px(26.))
-                            .gap_y(px(10.))
-                            .when_some(hardware, |el, h| {
-                                el.child(named_slider(
-                                    "Windows mic level",
-                                    format!("{:.0}%", h.1 * 100.),
-                                    &self.studio.hardware,
-                                    color,
-                                    p,
-                                    cx,
-                                ))
-                            })
-                            .when(!engine && !send.is_empty(), |el| el.child(self.param(1, f, color, p, cx)))
-                            .child(self.param(11, f, color, p, cx)),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(px(14.))
-                            .child(
-                                filled(
-                                    "test-mic",
-                                    if f.monitor { "Stop test" } else { "Test for 10s" },
-                                    if f.monitor { p.ink } else { color },
-                                    if f.monitor { p.bg } else { p.on },
-                                    p,
-                                )
-                                .on_click(Self::on(cx, |t| {
-                                    let mut s = t.shared.lock();
-                                    let now = std::time::Instant::now();
-                                    s.monitor_until = if s.monitor_until.is_some_and(|x| x > now) {
-                                        None
-                                    } else {
-                                        Some(now + Duration::from_secs(10))
-                                    };
-                                })),
-                            )
-                            .child(note("Plays your microphone on the Windows default output. Use headphones.", p).flex_1().min_w_0()),
-                    ),
-            );
-        let tool = |place: usize, id: &'static str, name: &'static str, k: usize, on: bool, help: &'static str, set: fn(&mut crate::studio::Voice)| {
-            let v = values(&f.config.studio, MIC, 0)[k];
-            let text = match k {
-                9 => format!("{} dB", signed(v)),
-                _ => format!("{v}{}", PARAMS[k].4),
-            };
-            let color = if on { color } else { p.sub };
-            card(p.tint(Tone::Mic))
-                .flex_1()
-                .child(
-                    v_flex()
-                        .flex_none()
-                        .pt(px(16.))
-                        .pl(px(20.))
-                        .pr(px(12.))
-                        .pb(px(14.))
-                        .child(
-                            h_flex()
-                                .gap(px(10.))
-                                .min_h(px(46.))
-                                .child(div().min_w_0().text_size(px(18.)).line_height(px(21.)).font_bold().child(name))
-                                .child(lone_toggle(id, name, on, p).on_click(Self::flip(cx, move |s| set(&mut s.voice)))),
-                        )
-                        .child(note(PARAMS[k].0, p))
-                        .child(
-                            div()
-                                .pt(px(6.))
-                                .text_size(px(40.))
-                                .line_height(px(52.))
-                                .font_bold()
-                                .whitespace_nowrap()
-                                .text_color(color)
-                                .child(if on { text } else { "Off".into() }),
-                        ),
-                )
-                .child(fader(
-                    &self.studio.sliders[k],
-                    PARAMS[k].0,
-                    Level { at: share(&self.studio.sliders[k], cx), live: 0., color: p.color(Tone::Mic), ink: p.ink, off: !on },
-                    place,
-                    170.,
-                    p,
-                ))
-                .child(note(help, p).flex_none().min_h(px(72.)).pt(px(14.)).px(px(20.)).pb(px(18.)))
-        };
-        let tools = h_flex()
-            .items_stretch()
-            .min_w_0()
-            .gap(px(12.))
-            .child(tool(0, "suppression", "Noise cancellation", 8, voice.suppression, "Removes fans, keys and other steady noise.", |v| {
-                v.suppression = !v.suppression
-            }))
-            .child(tool(1, "gate", "Noise gate", 9, voice.gate, "Silent until you speak louder than this.", |v| v.gate = !v.gate))
-            .child(tool(2, "compress", "Compressor", 10, voice.compress, "Evens out quiet and loud speech.", |v| {
-                v.compress = !v.compress
-            }));
-        let wide = room(window) >= 832.;
-        v_flex()
-            .flex_1()
-            .gap(px(14.))
-            .child(
-                heading("Microphone").child(div().flex_1()).child(
-                    press("edit-profile", p)
-                        .h(px(44.))
-                        .px(px(16.))
-                        .gap(px(8.))
-                        .rounded(px(22.))
-                        .bg(p.panel)
-                        .font_semibold()
-                        .hover({
-                            let over = p.panel.blend(p.hi);
-                            move |s| s.bg(over)
-                        })
-                        .child(format!("EQ: {}", mic.eq.name))
-                        .child(icon("icons/chevron-right.svg", p.ink, 14.))
-                        .on_click(Self::on(cx, Self::open_mic_eq)),
-                ),
-            )
-            .when(send.is_empty() || engine, |el| el.child(self.engine_strip(MIC, f, p, cx)))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .when(!wide, |el| el.flex_col())
-                    .gap(px(12.))
-                    .child(input.when(wide, |el| el.flex_basis(px(0.)).flex_grow(2.)))
-                    .child(tools.when(wide, |el| el.flex_basis(px(0.)).flex_grow(3.))),
-            )
-            .child(
-                panel(p)
-                    .py(px(14.))
-                    .px(px(20.))
-                    .line_height(relative(1.45))
-                    .child(div().text_color(p.sub).child(hint))
+                    .pt(px(8.))
+                    .gap(px(6.))
+                    .border_t_1()
+                    .border_color(p.line)
                     // Without the engine a virtual cable can carry the microphone.
                     .when(!engine, |el| {
                         el.child(
                             h_flex()
-                                .flex_wrap()
-                                .gap_x(px(30.))
-                                .gap_y(px(4.))
-                                .pt(px(6.))
-                                .child(
-                                    h_flex()
-                                        .min_h(px(40.))
-                                        .min_w_0()
-                                        .gap(px(10.))
-                                        .child(div().flex_none().font_semibold().child("Send to"))
-                                        .child(self.device_button(MIC, false, f, p, cx)),
-                                )
-                                .when(!send.is_empty(), |el| {
-                                    el.child(
-                                        toggle("mute-send", "Mute send", voice.muted, p)
-                                            .on_click(Self::flip(cx, |s| s.voice.muted = !s.voice.muted)),
-                                    )
-                                })
-                                .when(cabled || native && driver.is_ok(), |el| {
-                                    el.child(
-                                        toggle("always-stream", "Always stream", voice.always_stream, p)
-                                            .on_click(Self::flip(cx, |s| s.voice.always_stream = !s.voice.always_stream)),
-                                    )
-                                    .child(note(
-                                        if voice.always_stream {
-                                            "Your mic stays active even without listeners, including in the tray."
-                                        } else {
-                                            "Your mic stays off until an app records from the virtual one."
-                                        },
-                                        p,
-                                    ))
-                                }),
+                                .gap(px(10.))
+                                .child(words("Send to", 12., p.ink).flex_none().font_semibold())
+                                .child(self.device_button(MIC, false, "Send to", 12., f, p, cx)),
                         )
-                    }),
+                        .when(!send.is_empty(), |el| {
+                            el.child(
+                                h_flex()
+                                    .gap(px(12.))
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .items_start()
+                                            .child(
+                                                Switch::new("Mute send", voice.muted)
+                                                    .wide(TOOL)
+                                                    .show("mute-send", p)
+                                                    .on_click(Self::flip(cx, |s| s.voice.muted = !s.voice.muted)),
+                                            )
+                                            .when(cabled || native && driver.is_ok(), |el| {
+                                                el.child(
+                                                    Switch::new("Always stream", voice.always_stream)
+                                                        .wide(TOOL)
+                                                        .show("always-stream", p)
+                                                        .on_click(Self::flip(cx, |s| s.voice.always_stream = !s.voice.always_stream)),
+                                                )
+                                            }),
+                                    )
+                                    .child(small_box(Knob::Send)),
+                            )
+                            .when(cabled || native && driver.is_ok(), |el| {
+                                el.child(words(
+                                    if voice.always_stream {
+                                        "Your mic stays active even without listeners, including in the tray."
+                                    } else {
+                                        "Your mic stays off until an app records from the virtual one."
+                                    },
+                                    12.,
+                                    p.sub,
+                                ))
+                            })
+                        })
+                    })
+                    .child(words(hint, 12., p.sub)),
             )
     }
 
@@ -1191,14 +1286,14 @@ impl MixerWindow {
     pub(super) fn profiles_page(&self, f: &Frame, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let i = self.studio.channel;
         let tab = self.studio.tab;
-        let color = p.color(tone(i));
         let query = self.studio.query.read(cx).value().to_lowercase();
         let query = query.trim();
         let s = &f.config.studio;
-        let content = if tab == 1 {
-            self.online(i, query, f, p, cx).into_any_element()
+        let list = self.scrolling().h_auto().flex_1().min_h_0().px(px(14.)).pb(px(8.));
+        let list = if tab == 1 {
+            self.online(list, i, query, f, p, cx)
         } else {
-            let cards: Vec<_> = profiles::builtins()
+            let rows: Vec<_> = profiles::builtins()
                 .into_iter()
                 .chain(s.library.values().cloned())
                 .filter(|eq| {
@@ -1210,36 +1305,37 @@ impl MixerWindow {
                         }
                 })
                 .enumerate()
-                .map(|(j, eq)| self.profile_card(j, i, eq, f, p, cx))
+                .map(|(j, eq)| {
+                    let name = eq.name.clone();
+                    self.profile_row(j, i, name, String::new(), eq, f, p, cx)
+                })
                 .collect();
-            if cards.is_empty() {
-                nothing(
-                    match tab {
-                        2 if query.is_empty() => "The star on a profile puts it here",
-                        3 if query.is_empty() => "What you save or download is kept here",
-                        _ => "No matching profiles",
-                    },
-                    p,
-                )
-                .into_any_element()
-            } else {
-                let across = (((room(window) + 12.) / 272.) as u16).max(1);
-                div().grid().grid_cols(across).gap(px(12.)).children(cards).into_any_element()
-            }
+            let none = match tab {
+                2 if query.is_empty() => "The star on a profile puts it here",
+                3 if query.is_empty() => "What you save or download is kept here",
+                _ => "No matching profiles",
+            };
+            list.when(rows.is_empty(), |el| el.child(nothing(none, p))).children(rows).when(tab == 0 && !query.is_empty(), |el| {
+                el.child(words("Headphone corrections are under Online.", 12., p.sub).py(px(10.)).text_center())
+            })
         };
         v_flex()
-            .gap(px(14.))
+            .size_full()
             .child(
-                heading("Profiles")
+                h_flex()
+                    .flex_none()
+                    .h(px(48.))
+                    .px(px(SIDE))
+                    .gap(px(14.))
                     .child(self.channel_tabs(p, cx))
-                    .child(div().flex_1())
-                    .child(field(&self.studio.query, "Search profiles or headphones", p.panel, true, p, window, cx).w(px(290.))),
+                    .child(field(&self.studio.query, "Search profiles or headphones", true, p, window, cx).flex_1()),
             )
-            .child(h_flex().flex_wrap().gap(px(6.)).children(
+            .child(h_flex().flex_none().h(px(36.)).items_start().px(px(SIDE)).gap(px(6.)).children(
                 ["All saved", "Online", "Favorites", "My library"].into_iter().enumerate().map(|(j, label)| {
-                    chip(label, label, tab == j, [p.ink, p.bg, p.panel], 40., p).on_click(Self::on(cx, move |t| {
+                    chip(label, label, tab == j, p).on_click(Self::on(cx, move |t| {
                         t.studio.tab = j;
                         t.studio.offset = 0;
+                        t.scroll.set_offset(Default::default());
                         // The list of headphones, the first time it is looked at.
                         if j == 1 && t.shared.lock().catalog.entries.is_empty() {
                             profiles::download(t.shared.clone(), None)
@@ -1247,12 +1343,7 @@ impl MixerWindow {
                     }))
                 }),
             ))
-            .child(content)
-            .when(tab == 0 && !query.is_empty(), |el| {
-                el.child(
-                    div().flex().justify_center().text_color(color).child(note("Headphone corrections are under Online.", p)),
-                )
-            })
+            .child(list)
     }
 
     /// Whether `eq` is what channel `i` plays now.
@@ -1260,85 +1351,66 @@ impl MixerWindow {
         s.strip(i).eq == *eq && !s.strip(i).bypass
     }
 
-    fn apply_button(&self, id: impl Into<ElementId>, i: usize, eq: Equalizer, f: &Frame, p: &Palette, cx: &Context<Self>) -> Stateful<Div> {
-        let name = if Self::in_use(&f.config.studio, i, &eq) { "In use".to_string() } else { format!("Apply to {}", NAMES[i]) };
-        let button = if name == "In use" { filled(id, name, p.color(tone(i)), p.on, p) } else { button(id, name, p) };
-        button.on_click(Self::on(cx, move |t| {
-            t.change(|c| {
-                let strip = c.studio.strip_mut(i);
-                strip.eq = eq.clone();
-                strip.bypass = false
-            });
-            t.open(Page::Equalizer);
-        }))
+    fn row(p: &Palette) -> Div {
+        let over = p.hover;
+        h_flex().flex_none().h(px(47.)).px(px(8.)).gap(px(12.)).rounded(px(8.)).hover(move |s| s.bg(over))
     }
 
-    fn profile_card(&self, j: usize, i: usize, eq: Equalizer, f: &Frame, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
+    fn named(name: String, by: String, p: &Palette) -> Div {
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(8.))
+            .child(cut(name))
+            .when(!by.is_empty(), |el| el.child(words(by, 11.5, p.dim).flex_none()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn profile_row(&self, j: usize, i: usize, name: String, by: String, eq: Equalizer, f: &Frame, p: &Palette, cx: &Context<Self>) -> AnyElement {
         let color = p.color(tone(i));
-        let favorite = f.config.studio.favorites.contains(&eq.name);
-        let name = eq.name.clone();
-        let over = p.hi;
-        let reach = eq.bands.iter().fold(10f32, |m, b| m.max(b.db.abs()));
-        card(p.tint(tone(i)))
+        let key = eq.name.clone();
+        let favorite = f.config.studio.favorites.contains(&key);
+        let (star, ink) = if favorite { ("icons/star-fill.svg", p.accent) } else { ("icons/star.svg", p.dim) };
+        let used = Self::in_use(&f.config.studio, i, &eq);
+        Self::row(p)
+            .child(spark(&eq, color, p))
+            .child(Self::named(name, by, p))
             .child(
-                h_flex()
-                    .gap(px(8.))
-                    .pt(px(12.))
-                    .pb(px(10.))
-                    .pl(px(20.))
-                    .pr(px(10.))
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(20.)).font_bold().child(eq.name.clone()))
-                    .child(
-                        press(("favorite", j), p)
-                            .aria_label(format!("Favorite: {name}"))
-                            .aria_toggled(if favorite { Toggled::True } else { Toggled::False })
-                            .size(px(44.))
-                            .rounded_full()
-                            .hover(move |s| s.bg(over))
-                            .child(icon(
-                                if favorite { "icons/star-fill.svg" } else { "icons/star.svg" },
-                                if favorite { color } else { p.sub },
-                                20.,
-                            ))
-                            .on_click(Self::flip(cx, move |s| {
-                                if !s.favorites.remove(&name) {
-                                    s.favorites.insert(name.clone());
-                                }
-                            })),
-                    ),
+                picture(("favorite", j), star, format!("Favorite: {key}"), ink, p)
+                    .aria_toggled(if favorite { Toggled::True } else { Toggled::False })
+                    .on_click(Self::flip(cx, move |s| {
+                        if !s.favorites.remove(&key) {
+                            s.favorites.insert(key.clone());
+                        }
+                    })),
             )
             .child(
-                h_flex()
-                    .relative()
-                    .items_stretch()
-                    .gap(px(3.))
-                    .h(px(120.))
-                    .bg(p.well)
-                    .children(eq.bands.iter().map(|b| {
-                        let part = b.db.abs() / reach * 0.46;
-                        div().relative().flex_1().child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .right_0()
-                                .top(relative(if b.db > 0. { 0.5 - part } else { 0.5 }))
-                                .h(relative(part))
-                                .bg(color),
-                        )
-                    }))
-                    .child(div().absolute().left_0().right_0().top(relative(0.5)).h(px(1.)).bg(p.track)),
+                quiet(("apply", j), p)
+                    .aria_label(format!("{} {} for the {}", if used { "In use:" } else { "Apply" }, eq.name, NAMES[i].to_lowercase()))
+                    .justify_center()
+                    .min_w(px(62.))
+                    .h(px(26.))
+                    .px(px(10.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(if used { transparent_black() } else { p.border })
+                    .when(used, |el| el.bg(p.tile))
+                    .child(if used { words("In use", 12., color) } else { words("Apply", 12., p.ink) })
+                    .on_click(Self::on(cx, move |t| {
+                        t.change(|c| {
+                            let strip = c.studio.strip_mut(i);
+                            strip.eq = eq.clone();
+                            strip.bypass = false
+                        });
+                        t.open(Page::Equalizer);
+                    })),
             )
-            .child(
-                div()
-                    .pt(px(12.))
-                    .px(px(14.))
-                    .pb(px(14.))
-                    .child(self.apply_button(("apply", j), i, eq, f, p, cx).w_full().rounded(px(16.))),
-            )
+            .into_any_element()
     }
 
     /// Ready-made corrections for headphones, from AutoEq.
-    fn online(&self, i: usize, query: &str, f: &Frame, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
+    #[allow(clippy::too_many_arguments)]
+    fn online(&self, list: Stateful<Div>, i: usize, query: &str, f: &Frame, p: &Palette, cx: &Context<Self>) -> Stateful<Div> {
         const PAGE: usize = 10;
         let s = &f.config.studio;
         let (message, busy, loaded, entries, total, offset) = {
@@ -1350,95 +1422,76 @@ impl MixerWindow {
             (cat.message.clone(), cat.busy, !cat.entries.is_empty(), found.skip(offset).take(PAGE).cloned().collect::<Vec<_>>(), total, offset)
         };
         let empty = entries.is_empty();
-        v_flex()
-            .gap(px(6.))
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .min_h(px(44.))
-                    .gap(px(10.))
-                    .text_color(p.sub)
-                    .child(div().flex_1().min_w(px(260.)).child(if message.is_empty() {
-                        "Headphone corrections from AutoEq. Downloads are saved on this PC.".to_string()
-                    } else {
-                        message
-                    }))
-                    .when(!busy && !loaded, |el| {
-                        el.child(
-                            button("fetch", "Load the list", p)
-                                .text_color(p.ink)
-                                .on_click(Self::on(cx, |t| profiles::download(t.shared.clone(), None))),
-                        )
-                    })
-                    .when(total > PAGE, |el| {
-                        el.child(format!("{}–{} of {total}", offset + 1, (offset + PAGE).min(total)))
-                            .child(
-                                round("previous", "icons/chevron-left.svg", "Previous", p)
-                                    .on_click(Self::on(cx, move |t| t.studio.offset = offset.saturating_sub(PAGE))),
-                            )
-                            .child(round("next", "icons/chevron-right.svg", "Next", p).on_click(Self::on(cx, move |t| {
-                                if offset + PAGE < total {
-                                    t.studio.offset = offset + PAGE
-                                }
-                            })))
-                    }),
-            )
-            .children(entries.into_iter().enumerate().map(|(j, e)| {
-                let saved = s.library.get(&format!("AutoEq · {}", e.name)).cloned();
-                let (name, by) = e.name.split_once(" · ").map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((e.name.clone(), String::new()));
-                h_flex()
-                    .gap(px(14.))
-                    .min_h(px(60.))
-                    .pl(px(20.))
-                    .pr(px(12.))
-                    .rounded(px(18.))
-                    .bg(p.panel)
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(8.))
-                            .child(div().min_w_0().truncate().font_semibold().child(name))
-                            .child(div().flex_none().text_color(p.sub).child(by)),
-                    )
-                    .child(
-                        match saved {
-                            Some(eq) => self.apply_button(("apply", j), i, eq, f, p, cx),
-                            None => button(("get", j), "Download", p)
-                                .on_click(Self::on(cx, move |t| profiles::download(t.shared.clone(), Some(e.clone())))),
-                        }
-                        .h(px(40.))
-                        .px(px(18.))
-                        .rounded(px(20.))
-                        .text_size(px(14.)),
-                    )
+        let message = if message.is_empty() { "Headphone corrections from AutoEq. Downloads are saved on this PC.".to_string() } else { message };
+        let turn = |id: &'static str, path: &'static str, name: &'static str, to: Option<usize>| {
+            picture(id, path, name, if to.is_some() { p.sub } else { p.track }, p).on_click(Self::on(cx, move |t| {
+                if let Some(to) = to {
+                    t.studio.offset = to;
+                    t.scroll.set_offset(Default::default());
+                }
             }))
-            .when(empty && loaded, |el| el.child(nothing("No matching headphones", p)))
+        };
+        list.child(
+            h_flex()
+                .flex_none()
+                .min_h(px(38.))
+                .px(px(8.))
+                .gap(px(8.))
+                .child(words(message, 12., p.sub).flex_1().min_w_0())
+                .when(!busy && !loaded, |el| {
+                    el.child(
+                        filled("fetch", "Load the list", p.accent, p.on_accent, p)
+                            .on_click(Self::on(cx, |t| profiles::download(t.shared.clone(), None))),
+                    )
+                })
+                .when(total > PAGE, |el| {
+                    el.child(words(format!("{}–{} of {total}", offset + 1, (offset + PAGE).min(total)), 12., p.sub).flex_none())
+                        .child(turn("previous", "icons/chevron-left.svg", "Previous", offset.checked_sub(PAGE)))
+                        .child(turn("next", "icons/chevron-right.svg", "Next", Some(offset + PAGE).filter(|o| *o < total)))
+                }),
+        )
+        .children(entries.into_iter().enumerate().map(|(j, e)| {
+            let (name, by) = e.name.split_once(" · ").map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((e.name.clone(), String::new()));
+            match s.library.get(&format!("AutoEq · {}", e.name)).cloned() {
+                Some(eq) => self.profile_row(j, i, name, by, eq, f, p, cx),
+                None => Self::row(p)
+                    .child(Self::named(name, by, p))
+                    .child(
+                        small(("get", j), "Download", p)
+                            .on_click(Self::on(cx, move |t| profiles::download(t.shared.clone(), Some(e.clone())))),
+                    )
+                    .into_any_element(),
+            }
+        }))
+        .when(empty && loaded, |el| el.child(nothing("No matching headphones", p)))
     }
 }
 
-/// The part of the graph's height, from the middle, that its whole reach takes: a little stays free at the edges.
-const PLAY: f32 = 0.48;
-
-fn named_slider(name: &'static str, value: String, state: &Entity<SliderState>, color: Hsla, p: &Palette, cx: &App) -> Div {
-    v_flex()
-        .flex_basis(px(130.))
-        .flex_grow(1.)
-        .min_w_0()
-        .child(
-            h_flex()
-                .justify_between()
-                .gap(px(8.))
-                .text_size(px(14.))
-                .child(div().min_w_0().truncate().child(name))
-                .child(div().flex_none().font_bold().child(value)),
-        )
-        .child(div().flex().child(slider(state, name, color, 10., p, cx)))
-}
+const KINDS: [(Filter, &str); 3] = [(Filter::Peak, "Peak"), (Filter::LowShelf, "Low shelf"), (Filter::HighShelf, "High shelf")];
 
 #[cfg(test)]
 mod tests {
-    use super::along;
+    use super::{HEADSET, Knob, MIC, Studio, along};
+
+    #[test]
+    fn each_number_box_changes_its_own_setting_and_no_other() {
+        use Knob::*;
+        let all = [Frequency, Gain, Q, Preamp, Width, Boost, Send, Suppression, Threshold, Ratio, Test];
+        for channel in [HEADSET, MIC] {
+            let before = Studio::default();
+            for k in all {
+                let mut s = before.clone();
+                let (scale, now) = (k.scale(), k.get(&s, channel, 3));
+                assert!((scale.least..=scale.most).contains(&now), "{k:?} starts at {now}");
+                let v = scale.next(now, now < scale.most);
+                k.set(&mut s, channel, 3, v);
+                for other in all {
+                    let want = if other == k { v } else { other.get(&before, channel, 3) };
+                    assert!((other.get(&s, channel, 3) - want).abs() < 0.001, "{k:?} changed {other:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn each_band_stands_in_the_middle_of_its_own_column() {

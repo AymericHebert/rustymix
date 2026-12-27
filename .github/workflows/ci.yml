@@ -18,6 +18,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Test
         run: cargo test --locked --workspace
       - name: Clippy
@@ -30,27 +32,16 @@ jobs:
         with:
           name: rustymix-x64
           path: target/release/rustymix.exe
-      # The window opens and stays open, and a picture shows how it looks on Windows.
-      - name: Open the window
-        shell: powershell
-        timeout-minutes: 3
-        run: |
-          $app = Start-Process target/release/rustymix.exe -PassThru
-          Start-Sleep 12
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $picture = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
-          [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
-          $picture.Save("$PWD/window.png")
-          $app.Refresh()
-          if ($app.HasExited) { throw "RustyMix closed by itself, with code $($app.ExitCode)" }
-          if ($app.MainWindowHandle -eq 0) { throw "RustyMix shows no window" }
-          Stop-Process $app
+      # The window opens above the clock and goes away again, and pictures show how it looks on Windows.
+      - name: Use the window
+        working-directory: .github/audio-e2e
+        run: cargo run --locked -- window ../../target/release/rustymix.exe
+        timeout-minutes: 8
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: window
-          path: window.png
+          path: .github/audio-e2e/pictures
           if-no-files-found: ignore
 
   # A release also has a version for Windows on Arm. This only shows that it can be built.

@@ -1,6 +1,7 @@
 //! Puts RustyMix's engine into Windows' own audio, plays through two virtual cables and measures what comes out: one cable
 //! stands for the headset, heard at its recording end, the other for the microphone, recorded as Discord would.
 //! CI only, as administrator: `audio-e2e path\to\rustymix.exe`. It restarts Windows' audio several times.
+mod pane;
 mod routes;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -209,7 +210,7 @@ impl Lab {
         };
         let other = self.other.map(|(end, cut)| format!("{:?}:{}", self.ends[end], strip(end, cut))).unwrap_or_default();
         let config = format!(
-            r#"{{"start_with_windows":false,"start_hidden":true,
+            r#"{{"start_with_windows":false,
             "studio":{{"headset":{},"other_outputs":{{{other}}},
             "strips":[{{}},{{}},{{}},{{}},{{"source":{:?},"output":{:?}}}],"voice":{{"suppression":{clean},"strength":1.0}}}}}}"#,
             strip(self.shown, cut), self.ends[mic], self.send,
@@ -368,7 +369,7 @@ impl Lab {
             std::fs::copy(Path::new("../..").join(text), folder.join(text)).unwrap();
         }
         let config = format!(
-            r#"{{"start_with_windows":true,"start_hidden":true,"channels":[{{"volume":0.25,"muted":false}},{{}},{{}},{{}}],
+            r#"{{"start_with_windows":true,"channels":[{{"volume":0.25,"muted":false}},{{}},{{}},{{}}],
             "studio":{{"headset":{{"output":{:?}}},"strips":[{{}},{{}},{{}},{{}},{{"source":{:?}}}]}}}}"#,
             self.ends[0], self.ends[2],
         );
@@ -421,32 +422,6 @@ impl Lab {
         self.check("things left", left.len() as f64, 0. ..=0.);
         Ok(())
     }
-    /// Clicks into RustyMix's window, `x` from its left edge, or from its right edge if that is negative.
-    fn click(&self, x: i32, y: i32) -> Result<()> {
-        use windows::Win32::Foundation::POINT;
-        use windows::Win32::Graphics::Gdi::ClientToScreen;
-        use windows::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
-        unsafe {
-            let window = FindWindowW(None, w!("rustymix"))?;
-            // (the test machine's screen is smaller than the window usually is)
-            SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 1000, 700, SWP_SHOWWINDOW)?;
-            let _ = SetForegroundWindow(window);
-            sleep(500);
-            let mut size = Default::default();
-            GetClientRect(window, &mut size)?;
-            let mut at = POINT { x: if x < 0 { size.right + x } else { x }, y };
-            let _ = ClientToScreen(window, &mut at);
-            SetCursorPos(at.x, at.y)?;
-            sleep(300);
-            for flag in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
-                let mouse = INPUT_0 { mi: MOUSEINPUT { dwFlags: flag, ..Default::default() } };
-                SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: mouse }], size_of::<INPUT>() as i32);
-                sleep(100);
-            }
-        }
-        sleep(1000);
-        Ok(())
-    }
     /// Which of the four ends have the engine, by its own notes.
     fn engine_on(&self) -> Vec<usize> {
         let has = |i: &usize| {
@@ -456,8 +431,11 @@ impl Lab {
         (0..4).filter(has).collect()
     }
     /// Clicks the button that sets up the output shown or takes the engine off it, and waits until these have the engine.
-    fn click_setup(&mut self, what: &str, y: i32, want: &[usize]) -> Result<()> {
-        self.click(-100, y)?;
+    fn click_setup(&mut self, what: &str, places: &[(i32, i32)], want: &[usize]) -> Result<()> {
+        let pane = pane::Pane { mixer: self.mixer.clone() };
+        for at in places {
+            pane.click(*at)?;
+        }
         let since = Instant::now();
         while self.engine_on() != want && since.elapsed() < Duration::from_secs(20) {
             sleep(200);
@@ -489,6 +467,9 @@ fn main() -> Result<()> {
     }
     if args[1] == "routes" {
         return routes::run(&args[2]);
+    }
+    if args[1] == "window" {
+        return pane::run(&args[2]);
     }
     let dir = std::env::temp_dir().join("rustymix-e2e");
     let _ = std::fs::remove_dir_all(&dir);
@@ -594,10 +575,9 @@ fn main() -> Result<()> {
     lab.engine(&[0]);
     (lab.shown, lab.other, lab.window) = (3, Some((0, -12.)), true);
     let mixer = lab.mixer(-6., 1, false);
-    lab.click(52, 138)?; // the Equalizer page
-    // (with a name this long, the second button is in a row of its own)
-    for (what, y, want, other) in [("Set up output EQ", 127, &[0, 3][..], -6.), ("Remove output EQ", 160, &[0], 0.)] {
-        lab.click_setup(what, y, want)?;
+    let [set_up, remove] = [[pane::EQUALIZER, pane::SET_UP], [pane::STATUS, pane::REMOVE]];
+    for (what, places, want, other) in [("Set up output EQ", set_up, &[0, 3][..], -6.), ("Remove output EQ", remove, &[0], 0.)] {
+        lab.click_setup(what, &places, want)?;
         for (output, ends, before, want) in [("first", NEW, g0, -12.), ("shown", OLD, other0, other)] {
             let level = lab.hear_at(ends, "game.exe", "tone")?;
             lab.check(&format!("1 kHz change on the {output} output, dB"), level - before, want - 0.1..=want + 0.1);

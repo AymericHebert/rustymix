@@ -1,12 +1,17 @@
 //! rustymix mixes Game, Chat, Media and Aux on any Windows output. Balance Game and Chat with the on-screen slider
-//! or a compatible SteelSeries ChatMix wheel. Its window is
+//! or a compatible SteelSeries ChatMix wheel. Its small window is
 //! drawn as rustyfiles draws its own (gpui-kit on rustyfiles' GPUI).
 //!
-//! `rustymix` opens the window; `rustymix --tray` (how Windows starts it, if asked to) stays in the notification area.
+//! The program lives in the notification area, and its window opens just above the icon there. `rustymix` opens it at once;
+//! `rustymix --tray` (how Windows starts it, if asked to) waits for a click on the icon.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[cfg_attr(not(windows), allow(dead_code))]
 mod arctis;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod corner;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod glass;
 mod look;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod model;
@@ -40,7 +45,6 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
-use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
 use shared::Shared;
@@ -48,20 +52,28 @@ use shared::Shared;
 /// What the other threads (the notification-area icon, a second copy started) ask of the app.
 pub enum Wake {
     Show,
+    /// The left button on the icon, and where the icon is.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Icon(corner::Press, corner::Area),
     Quit,
 }
 
 /// The app's own state, beside its window.
 struct Rustymix {
     shared: Shared,
-    window: Option<AnyWindowHandle>,
+    window: Option<(AnyWindowHandle, Entity<window::MixerWindow>)>,
+    /// The window is being made.
+    opening: bool,
+    clicks: corner::Clicks,
+    /// When the window went because something else was clicked.
+    left: Option<Instant>,
     quitting: bool,
 }
 
 impl Global for Rustymix {}
 
 #[cfg(windows)]
-struct Tray(#[allow(dead_code)] tray_icon::TrayIcon);
+struct Tray(tray_icon::TrayIcon, tray::Look);
 
 #[cfg(windows)]
 impl Global for Tray {}
@@ -97,7 +109,7 @@ fn main() {
         // (the program's folder changes with each update: point Windows at this one)
         let _ = platform::set_start_with_windows(true);
     }
-    let hidden = std::env::args().any(|a| a == "--tray") && config.start_hidden;
+    let hidden = std::env::args().any(|a| a == "--tray");
     let shared = Shared::new(config);
 
     start_audio(&shared);
@@ -106,22 +118,28 @@ fn main() {
 
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
-        look::load_font(cx);
-        cx.set_global(Rustymix { shared: shared.clone(), window: None, quitting: false });
+        cx.set_global(Rustymix {
+            shared: shared.clone(),
+            window: None,
+            opening: false,
+            clicks: Default::default(),
+            left: None,
+            quitting: false,
+        });
 
         #[cfg(windows)]
-        if let Some(t) = tray::create(tx.clone()) {
-            cx.set_global(Tray(t));
+        {
+            let look = platform::taskbar();
+            if let Some(t) = tray::create(tx.clone(), look) {
+                cx.set_global(Tray(t, look));
+            }
         }
 
-        // Closing the window keeps rustymix by the clock, where the wheel keeps working. Without the icon (away from
-        // Windows) there is nowhere to come back from, so it quits.
+        // The window is only ever hidden while there is an icon to bring it back (see `open_mixer`), so once it is closed for
+        // good the program ends.
         cx.on_window_closed(|cx, _| {
             cx.global_mut::<Rustymix>().window = None;
-            let close_to_tray = cx.global::<Rustymix>().shared.lock().config.close_to_tray;
-            if !cfg!(windows) || !cx.has_global::<TrayPresent>() || !close_to_tray {
-                shutdown(cx);
-            }
+            shutdown(cx);
         })
         .detach();
         // Whatever ends the program, the apps get their sound back first: Quit has done so already, but the last window can close
@@ -140,25 +158,33 @@ fn main() {
         }
 
         if !hidden {
-            open_mixer(cx);
+            open_mixer(None, cx);
         }
 
         cx.spawn(async move |cx| {
             while let Some(w) = rx.next().await {
                 cx.update(|cx| match w {
-                    Wake::Show => open_mixer(cx),
+                    Wake::Show => open_mixer(None, cx),
+                    Wake::Icon(press, icon) => icon_pressed(press, icon, cx),
                     Wake::Quit => shutdown(cx),
                 });
             }
         })
         .detach();
 
-        // the settings go to disk a second after they change, never from the window's thread
+        // the settings go to disk a second after they change, never from the window's thread; the icon follows the taskbar
         let shared = shared.clone();
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 save_if_changed(&shared, cx.background_executor()).await;
+                #[cfg(windows)]
+                cx.update(|cx| {
+                    if cx.has_global::<Tray>() {
+                        let Tray(icon, look) = cx.global_mut::<Tray>();
+                        tray::follow(icon, look);
+                    }
+                });
                 if shared.lock().uninstalled {
                     cx.update(shutdown);
                     return;
@@ -233,51 +259,119 @@ async fn save_if_changed(shared: &Shared, executor: &BackgroundExecutor) {
     }
 }
 
-/// Brings the window up, opening it if it is closed.
-fn open_mixer(cx: &mut App) {
-    if let Some(handle) = cx.global::<Rustymix>().window
+/// How shortly after the window has lost the focus a press on the icon counts as the one that took it.
+const JUST_NOW: Duration = Duration::from_millis(400);
+
+/// A click on the icon opens the window or closes it.
+fn icon_pressed(press: corner::Press, icon: corner::Area, cx: &mut App) {
+    let state = cx.global::<Rustymix>();
+    let left = state.left.is_some_and(|t| t.elapsed() < JUST_NOW);
+    let window = state.window.clone();
+    let up = window.as_ref().is_some_and(|(handle, _)| {
+        handle.update(cx, |_, window, _| platform::window_visible(window::hwnd_of(window))).unwrap_or(false)
+    });
+    match cx.global_mut::<Rustymix>().clicks.turn(press, up || left) {
+        Some(true) => open_mixer(Some(icon), cx),
+        Some(false) => {
+            if let Some((handle, _)) = window {
+                let _ = handle.update(cx, |_, window, cx| hide_mixer(window, false, cx));
+            }
+        }
+        None => {}
+    }
+}
+
+/// Puts the window away, while the icon can bring it back. `left` if it goes because the user went to something else.
+pub fn hide_mixer(window: &mut Window, left: bool, cx: &mut App) {
+    let hwnd = window::hwnd_of(window);
+    if !cx.has_global::<TrayPresent>() || !platform::window_visible(hwnd) {
+        return;
+    }
+    cx.global_mut::<Rustymix>().left = left.then(Instant::now);
+    platform::set_window_visible(hwnd, false);
+}
+
+/// Where the window goes, for GPUI, and on which screen.
+fn beside(icon: Option<corner::Area>, _cx: &App) -> Option<(Bounds<Pixels>, DisplayId)> {
+    #[cfg(windows)]
+    let icon = icon.or_else(|| _cx.try_global::<Tray>().and_then(|t| t.0.rect()).map(tray::area));
+    let (monitor, screen, work, scale) = platform::screen(icon)?;
+    let a = corner::place(icon, screen, work, scale);
+    let real = |v: i32| px(v as f32 / scale);
+    let bounds = Bounds { origin: point(real(a.left), real(a.top)), size: size(real(a.right - a.left), real(a.bottom - a.top)) };
+    Some((bounds, DisplayId::new(monitor)))
+}
+
+/// Brings the window up beside the icon, making it the first time.
+fn open_mixer(icon: Option<corner::Area>, cx: &mut App) {
+    let spot = beside(icon, cx);
+    if let Some((handle, view)) = cx.global::<Rustymix>().window.clone()
         && handle
             .update(cx, |_, window, cx| {
-                platform::set_window_visible(window::hwnd_of(window), true);
-                window.activate_window();
-                cx.activate(true);
+                let hwnd = window::hwnd_of(window);
+                if let Some((bounds, display)) = spot
+                    && !platform::window_visible(hwnd)
+                {
+                    window.set_bounds(bounds, Some(display));
+                    view.update(cx, |view, cx| view.came_up(window, cx));
+                }
+                // (`set_bounds` waits for its turn too, and the window should not be seen moving)
+                window
+                    .spawn(cx, async move |cx| {
+                        let _ = cx.update(|window, cx| {
+                            platform::set_window_visible(hwnd, true);
+                            window.activate_window();
+                            cx.activate(true);
+                            view.update(cx, |view, cx| view.is_up(window, cx));
+                        });
+                    })
+                    .detach();
             })
             .is_ok()
     {
         return;
     }
+    if std::mem::replace(&mut cx.global_mut::<Rustymix>().opening, true) {
+        return;
+    }
     let shared = cx.global::<Rustymix>().shared.clone();
-    let base = TitleBar::window_options();
+    let size = size(px(corner::SIZE[0]), px(corner::SIZE[1]));
+    let bounds = spot.map_or_else(|| Bounds::centered(None, size, cx), |s| s.0);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1120.), px(720.)), cx))),
-        window_min_size: Some(size(px(860.), px(560.))),
-        titlebar: base.titlebar.map(|t| TitlebarOptions { title: Some("rustymix".into()), ..t }),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id: spot.map(|s| s.1),
+        titlebar: Some(TitlebarOptions { title: Some("rustymix".into()), appears_transparent: true, traffic_light_position: None }),
+        // (above everything, and without a place in the taskbar)
+        kind: if cfg!(windows) { WindowKind::PopUp } else { WindowKind::Normal },
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
         window_background: WindowBackgroundAppearance::Opaque,
         app_id: Some("rustymix".into()),
-        ..base
+        ..Default::default()
     };
     let opening = gpui_kit::open_window(options, cx, move |window, cx| {
-        let close_shared = shared.clone();
         window.on_window_should_close(cx, move |window, cx| {
-            let keep_in_tray = cx.has_global::<TrayPresent>() && close_shared.lock().config.close_to_tray;
-            if keep_in_tray {
-                // Intercept the close before GPUI destroys the only window; the tray icon can reopen it.
-                platform::set_window_visible(window::hwnd_of(window), false);
-                false
-            } else {
-                true
-            }
+            // Hidden before GPUI destroys the only window; the icon brings it back.
+            hide_mixer(window, false, cx);
+            !cx.has_global::<TrayPresent>()
         });
         cx.new(|cx| window::MixerWindow::new(shared, window, cx))
     });
-    cx.spawn(async move |cx| match opening.await {
-        Ok((handle, _)) => {
-            cx.update(|cx| {
-                cx.global_mut::<Rustymix>().window = Some(handle);
-                cx.activate(true);
-            });
-        }
-        Err(e) => log::error!("the window did not open: {e:#}"),
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| {
+            let state = cx.global_mut::<Rustymix>();
+            state.opening = false;
+            match opened {
+                Ok(made) => {
+                    state.window = Some(made.clone());
+                    let _ = made.0.update(cx, |_, window, _| window.activate_window());
+                    cx.activate(true);
+                }
+                Err(e) => log::error!("the window did not open: {e:#}"),
+            }
+        });
     })
     .detach();
 }

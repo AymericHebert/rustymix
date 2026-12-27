@@ -104,11 +104,9 @@ pub struct Config {
     /// Whether the wheel is listened to at all.
     pub use_wheel: bool,
     pub start_with_windows: bool,
-    /// Started with Windows: stay in the notification area instead of opening the window.
-    pub start_hidden: bool,
     pub theme: ThemeChoice,
-    /// Whether closing the window leaves rustymix running in the notification area.
-    pub close_to_tray: bool,
+    /// Glass behind the window, where the PC can draw it.
+    pub hyperglass_enabled: bool,
 }
 
 impl Default for Config {
@@ -133,9 +131,8 @@ impl Default for Config {
             manual_chatmix: 0.0,
             use_wheel: false,
             start_with_windows: false,
-            start_hidden: true,
             theme: ThemeChoice::System,
-            close_to_tray: true,
+            hyperglass_enabled: true,
         }
     }
 }
@@ -411,10 +408,13 @@ mod tests {
 
     #[test]
     fn an_old_config_with_missing_or_dropped_fields_still_loads() {
-        let c: Config = serde_json::from_str(r#"{"unassigned":"Media","hyperglass_enabled":true}"#).unwrap();
+        let c: Config = serde_json::from_str(r#"{"unassigned":"Media","close_to_tray":false,"start_hidden":false}"#).unwrap();
         assert_eq!(c.unassigned, Category::Media);
         assert_eq!(c.category_of("discord.exe"), Category::Chat);
-        assert!(c.close_to_tray);
+        assert!(c.hyperglass_enabled);
+        // from the time before it was left out for a while
+        let c: Config = serde_json::from_str(r#"{"hyperglass_enabled":false}"#).unwrap();
+        assert!(!c.hyperglass_enabled);
     }
 }
 

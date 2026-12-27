@@ -4,10 +4,10 @@ Keep headphones on for microphone tests. The new controls are opt-in. Existing a
 
 ## Send apps to different devices
 
-1. In **Mixer**, click the device under Game, Chat, Media or Aux.
+1. In **Mixer**, click Game, Chat, Media or Aux, then the **Output** below.
 2. Select an output. For example, choose your headset for Game and Chat and your speakers for Media. **App device** leaves the app's own Windows setting in control: an app that is set to a device in the Windows Volume mixer stays there. **Windows default** removes that setting for good, so that the app follows the Windows default for each role, also after you quit.
-3. Drag an app into a strip, or assign an executable in **Apps**. Leave the app's internal device selector on Default. Some apps need to reopen the stream or restart.
-4. Use the vertical fader for the group, the small sliders for individual apps, and Master for all playback groups. The mic send is independent.
+3. Drag an app from below onto another group, or assign an executable in **Apps**. Leave the app's internal device selector on Default. Some apps need to reopen the stream or restart.
+4. Use the vertical fader for the group, the slider below for the app chosen there, and Master for all playback groups. The mic send is independent.
 
 RustyMix requests Windows per-app playback preferences through the private Windows audio policy interface. This can vary by Windows build. System sounds and processes that Windows cannot identify keep their original routes. Exclusive-mode apps may ignore the preferences. If routing fails, check **Settings → System → Sound → Volume mixer** in Windows.
 
@@ -23,9 +23,9 @@ The EQ applies to everything the device plays. Game, Chat, Media and Aux have th
 
 Each output has its own EQ. Choose another one in **Equalizer → Output** and set it up the same way; the first keeps its own, and both work at the same time. The list marks those that are set up with **EQ**. An output you choose for the first time starts with a copy of the EQ you had before. Choosing an output here does not change where apps play.
 
-Drag a point on the curve to change its frequency and gain, and use Q and Peak, Low shelf or High shelf for its shape. Boosts past full scale are turned down rather than clipped; lower the preamp if that is audible. **Bypass EQ** compares with and without the filters. **Save copy** keeps the EQ in your library.
+Drag a bar to change its gain, and use the boxes below for its exact frequency, gain, Q and shape. Pull a box sideways, or use the arrow keys on it. Boosts past full scale are turned down rather than clipped; lower the preamp if that is audible. **Bypass EQ** compares with and without the filters. **Save copy** keeps the EQ in your library.
 
-**Keep on when RustyMix is closed** covers all outputs and the microphone. **Remove output EQ** takes the engine out of the output shown and puts its previous settings back. Other outputs and the microphone are left alone, and RustyMix remembers the EQ in case you set it up again.
+Click **On** at the top right for the rest. **Keep on when closed** covers all outputs and the microphone. **Remove output EQ** takes the engine out of the output shown and puts its previous settings back. Other outputs and the microphone are left alone, and RustyMix remembers the EQ in case you set it up again.
 
 ### How it works
 
@@ -51,7 +51,7 @@ The bundled FPS focus, Open world, Clear voice, Warm bass, Cinema and Studio voi
 1. Open **Microphone**, choose your microphone and click **Set up the microphone**. Allow the change when Windows asks.
 2. In Discord, keep using the same microphone under **User Settings → Voice & Video** and turn off Discord's own noise suppression.
 
-Every program that records from the microphone now gets the processed sound. The strength, noise gate, compressor and EQ apply as you change them. **Test for 10s** lets you hear yourself.
+Every program that records from the microphone now gets the processed sound. The strength, noise gate, compressor and EQ apply as you change them. **Test for 10s** lets you hear yourself, as loud as **Test volume** says; others never hear that.
 
 Two stages remove noise: the first takes out what stays the same, such as a fan or hiss, and RNNoise then takes out keyboards and other sounds that are not a voice. A note held for more than about two seconds, as in singing, fades like a fan does. Turn the noise cancellation off for that.
 
