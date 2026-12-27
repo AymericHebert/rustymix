@@ -833,7 +833,8 @@ impl MixerWindow {
                     .bg(p.well)
                     .child(self.graph(eq, gains, self.studio.reach(eq), color, p, cx).when(strip.bypass || !there, |el| el.opacity(0.32)))
                     .when_some(self.engine_card(i, f, p, cx), |el, card| {
-                        el.child(h_flex().absolute().top_0().left_0().size_full().justify_center().child(card.w(px(350.))))
+                        // (a click on the card must not reach the graph under it)
+                        el.child(h_flex().absolute().top_0().left_0().size_full().justify_center().child(card.id("card").occlude().w(px(350.))))
                     }),
             )
             .child(h_flex().flex_none().mt(px(4.)).children(eq.bands.iter().enumerate().map(|(j, band)| {
