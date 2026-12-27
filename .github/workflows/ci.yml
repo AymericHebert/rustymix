@@ -52,3 +52,16 @@ jobs:
           name: window
           path: window.png
           if-no-files-found: ignore
+
+  # A release also has a version for Windows on Arm. This only shows that it can be built.
+  arm64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: aarch64-pc-windows-msvc
+      - run: cargo build --release --locked --target aarch64-pc-windows-msvc
