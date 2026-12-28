@@ -25,7 +25,7 @@ By default each app keeps its current output. You can select a device for each p
 It can also shape the sound:
 
 - **An output EQ** for everything your headset or speakers play, with its own settings for each output: ten bands, [AutoEq](https://github.com/jaakkopasanen/AutoEq) headphone downloads, stereo width and smart volume.
-- **Microphone noise cancellation** with RNNoise, a gate, a compressor and an EQ. Discord and games keep using your normal microphone.
+- **Microphone noise cancellation** with RNNoise, echo attenuation, a gate, smart gain control, a compressor and an EQ. Discord and games keep using your normal microphone.
 
 Both run inside Windows' own audio engine, with no driver and no virtual cable. Setting them up takes administrator permission once and stops the sound for a few seconds.
 
@@ -33,7 +33,7 @@ See [how it works and its limits](docs/channel-strips.md).
 
 | Equalizer | Microphone |
 | --- | --- |
-| <img src="docs/pictures/equalizer.png" width="400" alt="Ten bands as a graph, with the numbers of the chosen band below"> | <img src="docs/pictures/microphone.png" width="400" alt="Microphone level, a test to hear yourself, noise cancellation, noise gate and compressor"> |
+| <img src="docs/pictures/equalizer.png" width="400" alt="Ten bands as a graph, with the numbers of the chosen band below"> | <img src="docs/pictures/microphone.png" width="400" alt="Microphone level, a test to hear yourself, noise cancellation, echo attenuation, noise gate and smart gain control"> |
 | **Profiles** | **Apps** |
 | <img src="docs/pictures/profiles.png" width="400" alt="Ready-made and saved EQs, and a search for headphones"> | <img src="docs/pictures/apps.png" width="400" alt="Every app with its group, and an eye to hide and mute it"> |
 

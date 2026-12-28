@@ -2,6 +2,34 @@ use super::*;
 fn tone(f: f32, block: usize) -> [f32; SAMPLES] {
     std::array::from_fn(|i| 0.05 * (std::f32::consts::TAU * f * (FRAMES * block + i / 2) as f32 / 48000.).sin())
 }
+pub fn db(after: &[f32], before: &[f32]) -> f32 {
+    20. * (rms(after) / rms(before)).log10()
+}
+/// Noise of a small fan at about -40 dB, with more or less of its hiss.
+pub fn fan(seconds: usize, hiss: f32) -> Vec<f32> {
+    let (mut seed, mut last) = (88172645463325252u64, 0.);
+    let fan = (0..48000 * seconds).map(|_| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        last += ((seed >> 40) as f32 / (1 << 23) as f32 - 1. - last) * hiss;
+        last * 0.017 * ((2. - hiss) / hiss).sqrt()
+    });
+    fan.collect()
+}
+/// Four syllables a second without a pause for breath. As in speech, the pitch moves (140 Hz, give or take 15) and each consonant
+/// closes the mouth for a moment (70 ms).
+pub fn speech(seconds: usize) -> Vec<f32> {
+    use std::f32::consts::{PI, TAU};
+    let mut turn = 0.;
+    let voice = (0..48000 * seconds).map(|i| {
+        let t = i as f32 / 48000.;
+        turn += TAU * (140. + 15. * (TAU * 0.7 * t).sin()) / 48000.;
+        let open = (t % 0.25 / 0.18).min(1.) * PI;
+        (1..20).map(|h| (turn * h as f32).sin() / h as f32).sum::<f32>() * open.sin() * 0.25
+    });
+    voice.collect()
+}
 fn rms(samples: &[f32]) -> f32 {
     (samples.iter().map(|x| x * x).sum::<f32>() / samples.len() as f32).sqrt()
 }

@@ -53,7 +53,9 @@ enum Knob {
     Boost,
     Send,
     Suppression,
+    Echo,
     Threshold,
+    Target,
     Ratio,
     Test,
 }
@@ -69,7 +71,9 @@ impl Knob {
             Knob::Boost => "Volume boost",
             Knob::Send => "Send level",
             Knob::Suppression => "Suppression",
+            Knob::Echo => "Attenuation",
             Knob::Threshold => "Threshold",
+            Knob::Target => "Loudness",
             Knob::Ratio => "Ratio",
             Knob::Test => "Test volume",
         }
@@ -83,8 +87,9 @@ impl Knob {
             Knob::Preamp => (-30., 12., 0.1),
             Knob::Width => (-100., 100., 1.),
             Knob::Boost => (0., 12., 0.1),
-            Knob::Send | Knob::Suppression | Knob::Test => (0., 100., 1.),
+            Knob::Send | Knob::Suppression | Knob::Echo | Knob::Test => (0., 100., 1.),
             Knob::Threshold => (-80., 0., 1.),
+            Knob::Target => (-40., -6., 1.),
             Knob::Ratio => (1., 12., 0.5),
         };
         // (what one hears as equal steps of a frequency or a width are equal ratios)
@@ -103,7 +108,9 @@ impl Knob {
             Knob::Boost => strip.boost,
             Knob::Send => voice.volume * 100.,
             Knob::Suppression => voice.strength * 100.,
+            Knob::Echo => voice.echo_amount * 100.,
             Knob::Threshold => voice.threshold,
+            Knob::Target => voice.target,
             Knob::Ratio => voice.ratio,
             Knob::Test => voice.monitor * 100.,
         }
@@ -113,7 +120,9 @@ impl Knob {
         match self {
             Knob::Send => return s.voice.volume = v / 100.,
             Knob::Suppression => return s.voice.strength = v / 100.,
+            Knob::Echo => return s.voice.echo_amount = v / 100.,
             Knob::Threshold => return s.voice.threshold = v,
+            Knob::Target => return s.voice.target = v,
             Knob::Ratio => return s.voice.ratio = v,
             Knob::Test => return s.voice.monitor = v / 100.,
             _ => {}
@@ -137,7 +146,7 @@ impl Knob {
         match self {
             Knob::Frequency => hertz(v),
             Knob::Q => format!("{v:.2}"),
-            Knob::Gain | Knob::Preamp | Knob::Boost | Knob::Threshold => format!("{} dB", signed(v)),
+            Knob::Gain | Knob::Preamp | Knob::Boost | Knob::Threshold | Knob::Target => format!("{} dB", signed(v)),
             Knob::Ratio => format!("{v}:1"),
             _ => format!("{v:.0}%"),
         }
@@ -1218,7 +1227,11 @@ impl MixerWindow {
                 "Removes fans, keys and other steady noise.",
                 |v| v.suppression = !v.suppression,
             ))
+            .child(tool("echo", "Echo attenuation", Knob::Echo, voice.echo, "Softens the echo of your room.", |v| v.echo = !v.echo))
             .child(tool("gate", "Noise gate", Knob::Threshold, voice.gate, "Silent until you speak louder than this.", |v| v.gate = !v.gate))
+            .child(tool("auto-gain", "Smart gain control", Knob::Target, voice.auto_gain, "Keeps your voice equally loud, near or far.", |v| {
+                v.auto_gain = !v.auto_gain
+            }))
             .child(tool("compress", "Compressor", Knob::Ratio, voice.compress, "Evens out quiet and loud speech.", |v| {
                 v.compress = !v.compress
             }))
@@ -1474,7 +1487,7 @@ mod tests {
     #[test]
     fn each_number_box_changes_its_own_setting_and_no_other() {
         use Knob::*;
-        let all = [Frequency, Gain, Q, Preamp, Width, Boost, Send, Suppression, Threshold, Ratio, Test];
+        let all = [Frequency, Gain, Q, Preamp, Width, Boost, Send, Suppression, Echo, Threshold, Target, Ratio, Test];
         for channel in [HEADSET, MIC] {
             let before = Studio::default();
             for k in all {

@@ -35,7 +35,7 @@ pub struct Control {
     mail: Arc<Mailbox>,
     rate: u32,
     frames: usize,
-    suppressing: bool,
+    cleaning: bool,
 }
 impl Control {
     pub fn set(&mut self, settings: Settings) {
@@ -43,10 +43,10 @@ impl Control {
         let unread = take(&self.mail.next).and_then(|p| p.cleaner);
         // The stream moves a cleaner it already has over to the new settings.
         let cleaner = settings
-            .suppresses()
-            .then(|| if self.suppressing { unread } else { Cleaner::new(self.rate, self.frames).map(Box::new) })
+            .cleans()
+            .then(|| if self.cleaning { unread } else { Cleaner::new(self.rate, self.frames).map(Box::new) })
             .flatten();
-        self.suppressing = settings.suppresses();
+        self.cleaning = settings.cleans();
         let old = self.mail.next.swap(Box::into_raw(Box::new(Program { settings, cleaner })), Ordering::AcqRel);
         debug_assert!(old.is_null());
     }
@@ -84,7 +84,7 @@ pub fn open(rate: u32, channels: usize, frames: usize) -> Option<(Stream, Contro
         channels,
         silence: 0,
     };
-    Some((stream, Control { mail, rate, frames, suppressing: false }))
+    Some((stream, Control { mail, rate, frames, cleaning: false }))
 }
 
 impl Stream {
@@ -108,14 +108,23 @@ impl Stream {
             return !silent;
         }
         let (spare, fade) = (&mut self.spare[..pcm.len()], self.rate as usize / 100);
-        if self.old.is_some() {
-            spare.copy_from_slice(pcm);
-        }
         let Program { settings, cleaner } = &mut *self.now;
-        run(settings, cleaner, &mut self.shaper, pcm, self.channels);
         if let Some((old, shaper)) = &mut self.old {
             // Both use the one cleaner if they can, but its strength is the new one's.
-            run(&old.settings, &mut old.cleaner, shaper, spare, self.channels);
+            if old.settings.cleans() && old.cleaner.is_none() {
+                clean(settings, cleaner, pcm, self.channels);
+                spare.copy_from_slice(pcm);
+            } else {
+                spare.copy_from_slice(pcm);
+                clean(settings, cleaner, pcm, self.channels);
+                clean(&old.settings, &mut old.cleaner, spare, self.channels);
+            }
+            shape(&old.settings, shaper, spare);
+        } else {
+            clean(settings, cleaner, pcm, self.channels);
+        }
+        shape(settings, &mut self.shaper, pcm);
+        if self.old.is_some() {
             for (new, old) in pcm.chunks_exact_mut(self.channels).zip(spare.chunks_exact(self.channels)) {
                 let t = 1. - (self.left as f32 / fade as f32).min(1.);
                 for (new, old) in new.iter_mut().zip(old) {
@@ -137,7 +146,7 @@ impl Stream {
         let Some(mut next) = take(&self.mail.next) else { return };
         // A cleaner starts with silence: let it catch up unheard.
         let warm = if next.cleaner.is_some() { 3 * self.fade() } else { 0 };
-        if next.settings.suppresses() && next.cleaner.is_none() {
+        if next.settings.cleans() && next.cleaner.is_none() {
             next.cleaner = self.now.cleaner.take();
         }
         if !self.now.settings.changes() {
@@ -150,10 +159,12 @@ impl Stream {
     }
 }
 
-fn run(settings: &Settings, cleaner: &mut Option<Box<Cleaner>>, shaper: &mut Shaper, pcm: &mut [f32], channels: usize) {
-    if let (Some(v), Some(cleaner)) = (settings.voice.as_ref().filter(|v| v.suppression), cleaner) {
+fn clean(settings: &Settings, cleaner: &mut Option<Box<Cleaner>>, pcm: &mut [f32], channels: usize) {
+    if let (Some(v), Some(cleaner)) = (settings.voice.as_ref().filter(|v| v.cleans()), cleaner) {
         cleaner.process(pcm, channels, v);
     }
+}
+fn shape(settings: &Settings, shaper: &mut Shaper, pcm: &mut [f32]) {
     if settings.changes() {
         shaper.process(pcm, &settings.strip, settings.voice.as_ref());
     }
@@ -196,7 +207,7 @@ impl Cleaner {
             for (x, waiting) in block.iter_mut().zip(self.waiting.drain(..FRAMES)) {
                 *x = waiting
             }
-            self.denoiser.process(&mut block, voice.strength);
+            self.denoiser.process(&mut block, voice);
             for x in block {
                 match &mut self.rates {
                     Some((_, down)) => down.push(x, |x| self.done.push_back(x)),
@@ -365,7 +376,7 @@ mod tests {
         let voice = Voice { suppression: true, strength: 1., ..Voice::default() };
         let on = Settings { strip: Strip::default(), voice: Some(voice) };
         // RNNoise's Fourier transform plans itself once on every thread.
-        Denoiser::default().process(&mut [0.; FRAMES], 1.);
+        Denoiser::default().process(&mut [0.; FRAMES], on.voice.as_ref().unwrap());
         for (rate, channels, most) in [(16000, 1, 160), (44100, 2, 441), (48000, 1, 480), (48000, 2, 128), (96000, 2, 960)] {
             let mut seed = 88172645463325252u64;
             let noise = (0..rate as usize * 5).flat_map(|_| {
@@ -406,6 +417,28 @@ mod tests {
         }
         // No 5 ms, a whole turn of the tone, may be quieter than it was. (Fading to a copy 20 ms late is in step at 200 Hz.)
         let least = sound.as_chunks::<240>().0.iter().map(|c| rms(c)).fold(f32::MAX, f32::min);
+        assert!(least > 0.13, "falls to {least}");
+    }
+
+    #[test]
+    fn a_change_lets_no_uncleaned_sound_through() {
+        let (mut stream, mut control) = open(48000, 1, 480).unwrap();
+        // Turning everything a voice has, with the noise cancellation, the echo or both on. (Whatever comes past them is 20 ms
+        // early, which is half a turn at 225 Hz, and would take the tone away for a moment.)
+        let voice = |i: usize| Voice {
+            suppression: [true, false, true][i % 3],
+            echo: [false, true, true][i % 3],
+            strength: 0.,
+            echo_amount: 0.,
+            ratio: i as f32,
+            ..Voice::default()
+        };
+        let mut sound = tone(225., 48000, 1, 1.);
+        for (i, part) in sound.chunks_mut(4800).enumerate() {
+            control.set(Settings { strip: Strip::default(), voice: Some(voice(i)) });
+            assert_eq!(play(&mut stream, part, 1, 480), 0);
+        }
+        let least = sound[4800..].chunks(960).map(rms).fold(f32::MAX, f32::min);
         assert!(least > 0.13, "falls to {least}");
     }
 

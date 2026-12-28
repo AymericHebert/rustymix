@@ -1,4 +1,7 @@
 //! The processing itself. State belongs to one stream of sound and is never shared.
+mod echo;
+mod leveler;
+mod spectrum;
 mod steady;
 
 use crate::{Band, Filter, Strip, Voice};
@@ -69,7 +72,7 @@ impl Coeff {
     }
 }
 
-/// EQ, stereo width, gate, compressor and limiter, at any rate and for up to [`MAX_CHANNELS`] channels.
+/// EQ, stereo width, gate, smart gain control, compressor and limiter, at any rate and for up to [`MAX_CHANNELS`] channels.
 #[derive(Clone)]
 pub struct Shaper {
     rate: f64,
@@ -80,6 +83,7 @@ pub struct Shaper {
     active: usize,
     envelope: f32,
     gate: f32,
+    leveler: leveler::Leveler,
     limit: f32,
 }
 
@@ -94,6 +98,7 @@ impl Shaper {
             active: 0,
             envelope: 0.,
             gate: 0.,
+            leveler: leveler::Leveler::new(rate),
             limit: 1.,
         }
     }
@@ -124,8 +129,10 @@ impl Shaper {
         let pace = (RATE / self.rate) as f32;
         let fall = 0.9998f32.powf(pace);
         let eq = &self.filters[..self.active];
-        let scale = gain(strip.boost.clamp(0., 12.) + if strip.bypass { 0. } else { strip.eq.preamp.clamp(-30., 12.) })
-            * mic.map_or(1., |m| m.volume.clamp(0., 1.));
+        let scale = gain(strip.boost.clamp(0., 12.) + if strip.bypass { 0. } else { strip.eq.preamp.clamp(-30., 12.) });
+        // (last of all, so that a quiet test does not close the gate, and smart gain control does not make up for it)
+        let volume = mic.map_or(1., |m| m.volume.clamp(0., 1.));
+        let target = mic.filter(|v| v.auto_gain).map(|v| v.target);
         let gate = mic.filter(|v| v.gate).map(|v| gain(v.threshold.clamp(-80., 0.)));
         let ratio = mic.filter(|v| v.compress).map(|v| v.ratio.clamp(1., 12.)).unwrap_or(if strip.smart { 3. } else { 1. });
         for frame in pcm.chunks_exact_mut(self.channels) {
@@ -148,14 +155,16 @@ impl Shaper {
                 Some(t) if self.envelope >= t => (self.gate + 0.005 * pace).min(1.),
                 Some(_) => (self.gate - 0.001 * pace).max(0.),
             };
-            let compression =
-                if ratio > 1. && self.envelope > 0.2 { (self.envelope / 0.2).powf(1. / ratio - 1.) } else { 1. };
+            let open = gate.is_none_or(|t| self.envelope >= t);
+            let lift = self.leveler.next(peak * peak, target, open);
+            let envelope = self.envelope * lift;
+            let compression = lift * if ratio > 1. && envelope > 0.2 { (envelope / 0.2).powf(1. / ratio - 1.) } else { 1. };
             // Turn peaks past full scale down instead of clipping them. Sound that stays below is untouched.
             let peak = peak * compression * self.gate;
             let limit = (self.limit + (1. - self.limit) * 0.0002 * pace).min(1. / peak.max(1.));
             self.limit = if limit > 0.99999 { 1. } else { limit };
             for x in frame {
-                *x = (*x * compression * self.gate * limit).clamp(-1., 1.)
+                *x = (*x * compression * self.gate * limit).clamp(-1., 1.) * volume
             }
         }
         // What is left ringing after the sound ends would shrink to numbers a processor is very slow with.
@@ -167,29 +176,63 @@ impl Shaper {
     }
 }
 
-/// Takes noise out of a voice, [`FRAMES`] samples at a time at 48 kHz. The result is two such blocks late.
+/// Takes echo and noise out of a voice, [`FRAMES`] samples at a time at 48 kHz. The result is two such blocks late, whichever of
+/// the two is on, so that they can be switched without a gap.
 pub struct Denoiser {
+    forward: spectrum::Forward,
+    echo: echo::Echo,
+    /// With the noise still in it, for a strength below 1.
+    plain: spectrum::Backward,
     steady: steady::Steady,
+    quiet: spectrum::Backward,
     voice: Box<nnnoiseless::DenoiseState<'static>>,
-    dry: [f32; 2 * FRAMES],
+    dry: [f32; FRAMES],
+    /// How strong the last block ended.
+    strength: Option<f32>,
+    /// Blocks until what the noise cancellation remembers from before its rest is through.
+    stale: usize,
 }
 impl Default for Denoiser {
     fn default() -> Self {
-        Self { steady: steady::Steady::new(), voice: nnnoiseless::DenoiseState::new(), dry: [0.; 2 * FRAMES] }
+        Self {
+            forward: spectrum::Forward::new(),
+            echo: echo::Echo::new(),
+            plain: spectrum::Backward::new(),
+            steady: steady::Steady::new(),
+            quiet: spectrum::Backward::new(),
+            voice: nnnoiseless::DenoiseState::new(),
+            dry: [0.; FRAMES],
+            strength: None,
+            stale: 0,
+        }
     }
 }
 impl Denoiser {
-    pub fn process(&mut self, pcm: &mut [f32; FRAMES], strength: f32) {
+    pub fn process(&mut self, pcm: &mut [f32; FRAMES], voice: &Voice) {
         let input = pcm.map(|x| if x.is_finite() { x * 32768. } else { 0. });
-        let (mut quiet, mut wet) = (input, [0.; FRAMES]);
-        self.steady.process(&mut quiet);
-        self.voice.process_frame(&mut wet, &quiet);
-        // Each stage delays the wet signal by one block.
-        for (i, x) in pcm.iter_mut().enumerate() {
-            *x = (self.dry[i] + strength.clamp(0., 1.) * (wet[i] - self.dry[i])) / 32768.;
+        let spectrum = self.forward.process(&input);
+        self.echo.process(spectrum, if voice.echo { voice.echo_amount.clamp(0., 1.) } else { 0. });
+        // Each stage delays its sound by one block.
+        let dry = std::mem::replace(&mut self.dry, self.plain.process(spectrum));
+        let mut strength = if voice.suppression { voice.strength.clamp(0., 1.) } else { 0. };
+        let mut wet = dry;
+        let before = self.strength.unwrap_or(strength);
+        if strength == 0. && before == 0. {
+            // RNNoise is most of the work: let it rest.
+            self.stale = 3;
+        } else {
+            self.steady.process(spectrum);
+            self.voice.process_frame(&mut wet, &self.quiet.process(spectrum));
+            if self.stale > 0 {
+                self.stale -= 1;
+                strength = 0.;
+            }
         }
-        self.dry.copy_within(FRAMES.., 0);
-        self.dry[FRAMES..].copy_from_slice(&input);
+        self.strength = Some(strength);
+        for (i, x) in pcm.iter_mut().enumerate() {
+            let strength = before + (strength - before) * (i + 1) as f32 / FRAMES as f32;
+            *x = (dry[i] + strength * (wet[i] - dry[i])) / 32768.;
+        }
     }
 }
 
@@ -205,10 +248,10 @@ impl Default for Processor {
 }
 impl Processor {
     pub fn process(&mut self, pcm: &mut [f32; SAMPLES], strip: &Strip, mic: Option<&Voice>) {
-        match mic.filter(|v| v.suppression && !v.muted) {
+        match mic.filter(|v| v.cleans() && !v.muted) {
             Some(v) => {
                 let mut mono = std::array::from_fn(|i| (pcm[2 * i] + pcm[2 * i + 1]) * 0.5);
-                self.noise.get_or_insert_default().process(&mut mono, v.strength);
+                self.noise.get_or_insert_default().process(&mut mono, v);
                 for (pair, x) in pcm.as_chunks_mut::<2>().0.iter_mut().zip(mono) {
                     pair.fill(x)
                 }

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 /// Raise this whenever `engine` or `sound` changes what the engine does. An installed engine with another number is offered
 /// for an update, which needs the administrator once more, so leave it alone otherwise.
-pub const VERSION: &str = "1";
+pub const VERSION: &str = "2";
 
 pub const CLSID: u128 = 0x2a6e2bc9_93fd_4334_ae31_7bd13d26a7f7;
 pub const NAME: &str = "RustyMix engine";

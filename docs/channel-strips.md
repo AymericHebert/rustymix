@@ -51,9 +51,13 @@ The bundled FPS focus, Open world, Clear voice, Warm bass, Cinema and Studio voi
 1. Open **Microphone**, choose your microphone and click **Set up the microphone**. Allow the change when Windows asks.
 2. In Discord, keep using the same microphone under **User Settings → Voice & Video** and turn off Discord's own noise suppression.
 
-Every program that records from the microphone now gets the processed sound. The strength, noise gate, compressor and EQ apply as you change them. **Test** lets you hear yourself, as loud as **Test volume** says, until you click **Stop test** or the window closes; others never hear that.
+Every program that records from the microphone now gets the processed sound. The strength, echo attenuation, noise gate, smart gain control, compressor and EQ apply as you change them. **Test** lets you hear yourself, as loud as **Test volume** says, until you click **Stop test** or the window closes; others never hear that.
 
 Two stages remove noise: the first takes out what stays the same, such as a fan or hiss, and RNNoise then takes out keyboards and other sounds that are not a voice. A note held for more than about two seconds, as in singing, fades like a fan does. Turn the noise cancellation off for that.
+
+**Echo attenuation** softens the echo of the room: what the walls send back later than 50 ms after your voice. It cannot remove the sound of loudspeakers from the microphone, because it does not know what they play. Use headphones for that, or Discord's echo cancellation.
+
+**Smart gain control** brings your voice to the **Loudness** you choose, by up to 24 dB up or down. It takes a few seconds and only listens to speech, so a pause does not turn the noise up. The compressor works on single syllables instead, and the two go together. Turn off Discord's automatic gain control while you use it.
 
 ### Without the setup
 

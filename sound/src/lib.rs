@@ -72,6 +72,12 @@ pub struct Voice {
     pub muted: bool,
     pub monitor: f32,
     pub always_stream: bool,
+    /// Less of the room's echo, by `echo_amount` (0..=1).
+    pub echo: bool,
+    pub echo_amount: f32,
+    /// Smart gain control, which brings the voice to the loudness `target` in dB.
+    pub auto_gain: bool,
+    pub target: f32,
 }
 impl Default for Voice {
     fn default() -> Self {
@@ -86,6 +92,10 @@ impl Default for Voice {
             muted: false,
             monitor: 0.25,
             always_stream: false,
+            echo: false,
+            echo_amount: 0.8,
+            auto_gain: false,
+            target: -20.,
         }
     }
 }
@@ -98,13 +108,20 @@ pub struct Settings {
     pub voice: Option<Voice>,
 }
 
+impl Voice {
+    /// Whether it needs a [`dsp::Denoiser`].
+    pub fn cleans(&self) -> bool {
+        self.suppression || self.echo
+    }
+}
+
 impl Settings {
-    pub fn suppresses(&self) -> bool {
-        self.voice.as_ref().is_some_and(|v| v.suppression)
+    pub fn cleans(&self) -> bool {
+        self.voice.as_ref().is_some_and(Voice::cleans)
     }
     /// Whether any sound comes out other than it went in.
     pub fn changes(&self) -> bool {
-        let voice = |v: &Voice| v.suppression || v.gate || v.compress || v.muted || v.volume != 1.;
+        let voice = |v: &Voice| v.cleans() || v.gate || v.auto_gain || v.compress || v.muted || v.volume != 1.;
         self.strip.shapes() || self.voice.as_ref().is_some_and(voice)
     }
 }
