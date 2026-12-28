@@ -12,6 +12,9 @@ pub const FRAMES: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
 pub const SAMPLES: usize = 2 * FRAMES;
 pub const RATE: f64 = 48000.;
 pub const MAX_CHANNELS: usize = 8;
+/// How long the noise gate stays open after the last sound above its threshold, in seconds, so that it does not cut off the quiet
+/// end of a word.
+const HOLD: f64 = 0.2;
 fn gain(db: f32) -> f32 {
     10f32.powf(db / 20.)
 }
@@ -83,6 +86,8 @@ pub struct Shaper {
     active: usize,
     envelope: f32,
     gate: f32,
+    /// Samples until the gate closes.
+    held: usize,
     leveler: leveler::Leveler,
     limit: f32,
 }
@@ -98,6 +103,7 @@ impl Shaper {
             active: 0,
             envelope: 0.,
             gate: 0.,
+            held: 0,
             leveler: leveler::Leveler::new(rate),
             limit: 1.,
         }
@@ -128,6 +134,7 @@ impl Shaper {
         // The speeds below are per sample at 48 kHz.
         let pace = (RATE / self.rate) as f32;
         let fall = 0.9998f32.powf(pace);
+        let hold = (HOLD * self.rate) as usize;
         let eq = &self.filters[..self.active];
         let scale = gain(strip.boost.clamp(0., 12.) + if strip.bypass { 0. } else { strip.eq.preamp.clamp(-30., 12.) });
         // (last of all, so that a quiet test does not close the gate, and smart gain control does not make up for it)
@@ -150,12 +157,13 @@ impl Shaper {
             }
             let peak = frame.iter().fold(0f32, |m, x| m.max(x.abs()));
             self.envelope = peak.max(self.envelope * fall);
+            let open = gate.is_none_or(|t| self.envelope >= t);
+            self.held = if open { hold } else { self.held.saturating_sub(1) };
             self.gate = match gate {
                 None => 1.,
-                Some(t) if self.envelope >= t => (self.gate + 0.005 * pace).min(1.),
+                Some(_) if self.held > 0 => (self.gate + 0.005 * pace).min(1.),
                 Some(_) => (self.gate - 0.001 * pace).max(0.),
             };
-            let open = gate.is_none_or(|t| self.envelope >= t);
             let lift = self.leveler.next(peak * peak, target, open);
             let envelope = self.envelope * lift;
             let compression = lift * if ratio > 1. && envelope > 0.2 { (envelope / 0.2).powf(1. / ratio - 1.) } else { 1. };
@@ -355,6 +363,28 @@ mod tests {
             assert_eq!(q[2 * i], -q[2 * i + 1]);
         }
         assert!(!splice(&mut VecDeque::from(vec![0.; 100]), 240));
+    }
+
+    #[test]
+    fn the_gate_waits_for_the_end_of_a_word() {
+        let voice = Voice { gate: true, threshold: -30., ..Voice::default() };
+        for rate in [16000, 48000] {
+            // Half a second of a voice, a quiet end below the threshold, and then only the room.
+            let sound = |i: usize| match i as f32 / rate as f32 {
+                t if t < 0.5 => 0.2,
+                t if t < 0.8 => 0.01,
+                _ => 0.002,
+            };
+            let mut pcm: Vec<f32> = (0..rate).map(sound).collect();
+            Shaper::new(rate as f64, 1).process(&mut pcm, &Strip::default(), Some(&voice));
+            let at = |seconds: f32| pcm[(seconds * rate as f32) as usize];
+            assert_eq!((at(0.4), at(0.75)), (0.2, 0.01), "{rate} Hz cuts the word off");
+            assert_eq!(at(0.95), 0., "{rate} Hz stays open");
+        }
+        // Without a word before it nothing gets through.
+        let mut quiet = vec![0.01; 48000];
+        Shaper::new(RATE, 1).process(&mut quiet, &Strip::default(), Some(&voice));
+        assert!(quiet.iter().all(|x| *x == 0.));
     }
 
     #[test]

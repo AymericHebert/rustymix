@@ -55,6 +55,8 @@ Every program that records from the microphone now gets the processed sound. The
 
 Two stages remove noise: the first takes out what stays the same, such as a fan or hiss, and RNNoise then takes out keyboards and other sounds that are not a voice. A note held for more than about two seconds, as in singing, fades like a fan does. Turn the noise cancellation off for that.
 
+The **noise gate** stays open for 0.2 seconds after your voice falls below the **Threshold**, so that the quiet end of a word gets through. If words are still cut off, lower the threshold.
+
 **Echo attenuation** softens the echo of the room: what the walls send back later than 50 ms after your voice. It cannot remove the sound of loudspeakers from the microphone, because it does not know what they play. Use headphones for that, or Discord's echo cancellation.
 
 **Smart gain control** brings your voice to the **Loudness** you choose, by up to 24 dB up or down. It takes a few seconds and only listens to speech, so a pause does not turn the noise up. The compressor works on single syllables instead, and the two go together. Turn off Discord's automatic gain control while you use it.
