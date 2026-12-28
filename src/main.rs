@@ -287,7 +287,10 @@ pub fn hide_mixer(window: &mut Window, left: bool, cx: &mut App) {
     if !cx.has_global::<TrayPresent>() || !platform::window_visible(hwnd) {
         return;
     }
-    cx.global_mut::<Rustymix>().left = left.then(Instant::now);
+    let state = cx.global_mut::<Rustymix>();
+    state.left = left.then(Instant::now);
+    // Without the window nothing would show that the microphone is still open.
+    state.shared.lock().monitor = false;
     platform::set_window_visible(hwnd, false);
 }
 

@@ -33,7 +33,7 @@ See [how it works and its limits](docs/channel-strips.md).
 
 | Equalizer | Microphone |
 | --- | --- |
-| <img src="docs/pictures/equalizer.png" width="400" alt="Ten bands as a graph, with the numbers of the chosen band below"> | <img src="docs/pictures/microphone.png" width="400" alt="Microphone level, a 10 second test, noise cancellation, noise gate and compressor"> |
+| <img src="docs/pictures/equalizer.png" width="400" alt="Ten bands as a graph, with the numbers of the chosen band below"> | <img src="docs/pictures/microphone.png" width="400" alt="Microphone level, a test to hear yourself, noise cancellation, noise gate and compressor"> |
 | **Profiles** | **Apps** |
 | <img src="docs/pictures/profiles.png" width="400" alt="Ready-made and saved EQs, and a search for headphones"> | <img src="docs/pictures/apps.png" width="400" alt="Every app with its group, and an eye to hide and mute it"> |
 

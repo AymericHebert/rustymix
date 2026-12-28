@@ -95,7 +95,7 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
 
         let (stop, mut config, balance, monitor) = {
             let s = shared.lock();
-            (s.restore_and_stop, s.config.clone(), s.balance(), s.monitor_until.is_some_and(|t| t > started))
+            (s.restore_and_stop, s.config.clone(), s.balance(), s.monitor)
         };
 
         engine.feed(shared, &config.studio, rescan);

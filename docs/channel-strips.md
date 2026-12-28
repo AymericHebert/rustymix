@@ -51,7 +51,7 @@ The bundled FPS focus, Open world, Clear voice, Warm bass, Cinema and Studio voi
 1. Open **Microphone**, choose your microphone and click **Set up the microphone**. Allow the change when Windows asks.
 2. In Discord, keep using the same microphone under **User Settings → Voice & Video** and turn off Discord's own noise suppression.
 
-Every program that records from the microphone now gets the processed sound. The strength, noise gate, compressor and EQ apply as you change them. **Test for 10s** lets you hear yourself, as loud as **Test volume** says; others never hear that.
+Every program that records from the microphone now gets the processed sound. The strength, noise gate, compressor and EQ apply as you change them. **Test** lets you hear yourself, as loud as **Test volume** says, until you click **Stop test** or the window closes; others never hear that.
 
 Two stages remove noise: the first takes out what stays the same, such as a fan or hiss, and RNNoise then takes out keyboards and other sounds that are not a voice. A note held for more than about two seconds, as in singing, fades like a fan does. Turn the noise cancellation off for that.
 
@@ -65,5 +65,5 @@ The Audio workflow runs the real program on Windows with virtual sound devices. 
 
 - Route two playing apps to different outputs. Move one across groups, mute, use the wheel, disconnect an output, reconnect and quit. Check the previous Windows preferences.
 - Set up the output EQ, make a large cut and compare with bypass. Check for clicks, delay and changes after a pause, a reconnect and a restart of the PC. Remove it and check that the headset sounds as before.
-- Set up the microphone. In a Discord call, listen for a quieter fan, a closed gate in silence and audible speech. Check device mute, the test timeout, app restart and tray quit.
+- Set up the microphone. In a Discord call, listen for a quieter fan, a closed gate in silence and audible speech. Check device mute, that the test ends with the window, app restart and tray quit.
 - Load a profile, save a modified copy and reopen offline. Check existing configurations and use a separate test config folder via RUSTYMIX_CONFIG_DIR if desired.

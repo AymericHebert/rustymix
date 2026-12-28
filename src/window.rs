@@ -500,7 +500,7 @@ impl MixerWindow {
             setup_error: s.setup_error.clone(),
             status: s.status.clone(),
             mic_peak: s.mic_peak,
-            monitor: s.monitor_until.is_some_and(|t| t > std::time::Instant::now()),
+            monitor: s.monitor,
             config: s.config.clone(),
             apps: s.apps.clone(),
             headset: s.headset.clone(),

@@ -480,7 +480,7 @@ impl MixerWindow {
                         t.studio.gliding = Some((before, std::time::Instant::now()));
                     }
                     if i == MIC {
-                        t.shared.lock().monitor_until = None
+                        t.shared.lock().monitor = false
                     }
                 })
                 .child(cut(name).flex_1())
@@ -1186,18 +1186,28 @@ impl MixerWindow {
                     .gap(px(12.))
                     .pb(px(12.))
                     .child(
-                        small("test-mic", if f.monitor { "Stop test" } else { "Test for 10s" }, p)
+                        small("test-mic", if f.monitor { "Stop test" } else { "Test" }, p)
                             .w(px(92.))
                             .h(px(28.))
                             .when(f.monitor, |el| el.bg(p.tile))
                             .on_click(Self::on(cx, |t| {
                                 let mut s = t.shared.lock();
-                                let now = std::time::Instant::now();
-                                s.monitor_until =
-                                    if s.monitor_until.is_some_and(|x| x > now) { None } else { Some(now + Duration::from_secs(10)) };
+                                s.monitor = !s.monitor;
                             })),
                     )
-                    .child(words("Plays your microphone on the Windows default output. Use headphones.", 12., p.sub).flex_1().min_w_0())
+                    .child(
+                        words(
+                            if f.monitor {
+                                "You hear yourself until you stop the test or this window closes."
+                            } else {
+                                "Plays your microphone on the Windows default output. Use headphones."
+                            },
+                            12.,
+                            p.sub,
+                        )
+                        .flex_1()
+                        .min_w_0(),
+                    )
                     .child(small_box(Knob::Test)),
             )
             .child(tool(

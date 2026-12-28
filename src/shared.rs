@@ -115,7 +115,8 @@ pub struct State {
     pub audio_restarted: bool,
     pub status: [String; 5],
     pub mic_peak: f32,
-    pub monitor_until: Option<std::time::Instant>,
+    /// The microphone is played back to the user, until they stop it or the window closes.
+    pub monitor: bool,
     pub catalog: crate::profiles::Catalog,
     pub config: Config,
     /// The config changed and is not on disk yet.
