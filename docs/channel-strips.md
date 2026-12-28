@@ -53,7 +53,7 @@ The bundled FPS focus, Open world, Clear voice, Warm bass, Cinema and Studio voi
 
 Every program that records from the microphone now gets the processed sound. The strength, echo attenuation, noise gate, smart gain control, compressor and EQ apply as you change them. **Test** lets you hear yourself, as loud as **Test volume** says, until you click **Stop test** or the window closes; others never hear that.
 
-Two stages remove noise: the first takes out what stays the same, such as a fan or hiss, and RNNoise then takes out keyboards and other sounds that are not a voice. A note held for more than about two seconds, as in singing, fades like a fan does. Turn the noise cancellation off for that.
+Three stages remove noise: the first turns down short clicks, such as keys, the second takes out what stays the same, such as a fan or hiss, and RNNoise then takes out other sounds that are not a voice. Together they delay the microphone by 40 ms. Keys get much quieter between words, but some of them can still be heard while you speak. Moving the microphone closer to your mouth and away from the keyboard helps most. A note held for more than about two seconds, as in singing, fades like a fan does. Turn the noise cancellation off for that.
 
 The **noise gate** stays open for 0.2 seconds after your voice falls below the **Threshold**, so that the quiet end of a word gets through. If words are still cut off, lower the threshold.
 

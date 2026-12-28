@@ -60,7 +60,7 @@ mod tests {
             d.process(&mut block, &voice);
             out.extend(block);
         }
-        out.split_off(2 * FRAMES)
+        out.split_off(Denoiser::LATE * FRAMES)
     }
     /// `sound` in a room where it takes `seconds` to fall by 60 dB, with as much echo as voice.
     fn room(sound: &[f32], seconds: f32) -> Vec<f32> {

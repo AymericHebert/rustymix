@@ -145,7 +145,7 @@ impl Stream {
     fn turn(&mut self) {
         let Some(mut next) = take(&self.mail.next) else { return };
         // A cleaner starts with silence: let it catch up unheard.
-        let warm = if next.cleaner.is_some() { 3 * self.fade() } else { 0 };
+        let warm = if next.cleaner.is_some() { (Denoiser::LATE + 1) * self.fade() } else { 0 };
         if next.settings.cleans() && next.cleaner.is_none() {
             next.cleaner = self.now.cleaner.take();
         }
@@ -415,7 +415,7 @@ mod tests {
             control.set(Settings { strip: Strip::default(), voice: Some(voice(i % 2 == 1)) });
             part.chunks_mut(480).for_each(|p| assert!(stream.process(p, false) || i == 0));
         }
-        // No 5 ms, a whole turn of the tone, may be quieter than it was. (Fading to a copy 20 ms late is in step at 200 Hz.)
+        // No 5 ms, a whole turn of the tone, may be quieter than it was. (Fading to a copy 40 ms late is in step at 200 Hz.)
         let least = sound.as_chunks::<240>().0.iter().map(|c| rms(c)).fold(f32::MAX, f32::min);
         assert!(least > 0.13, "falls to {least}");
     }
@@ -423,8 +423,8 @@ mod tests {
     #[test]
     fn a_change_lets_no_uncleaned_sound_through() {
         let (mut stream, mut control) = open(48000, 1, 480).unwrap();
-        // Turning everything a voice has, with the noise cancellation, the echo or both on. (Whatever comes past them is 20 ms
-        // early, which is half a turn at 225 Hz, and would take the tone away for a moment.)
+        // Turning everything a voice has, with the noise cancellation, the echo or both on. (Whatever comes past them is 40 ms
+        // early, which is half a turn at 212.5 Hz, and would take the tone away for a moment.)
         let voice = |i: usize| Voice {
             suppression: [true, false, true][i % 3],
             echo: [false, true, true][i % 3],
@@ -433,7 +433,7 @@ mod tests {
             ratio: i as f32,
             ..Voice::default()
         };
-        let mut sound = tone(225., 48000, 1, 1.);
+        let mut sound = tone(212.5, 48000, 1, 1.);
         for (i, part) in sound.chunks_mut(4800).enumerate() {
             control.set(Settings { strip: Strip::default(), voice: Some(voice(i)) });
             assert_eq!(play(&mut stream, part, 1, 480), 0);

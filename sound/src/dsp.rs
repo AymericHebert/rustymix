@@ -1,4 +1,5 @@
 //! The processing itself. State belongs to one stream of sound and is never shared.
+mod clicks;
 mod echo;
 mod leveler;
 mod spectrum;
@@ -184,10 +185,11 @@ impl Shaper {
     }
 }
 
-/// Takes echo and noise out of a voice, [`FRAMES`] samples at a time at 48 kHz. The result is two such blocks late, whichever of
-/// the two is on, so that they can be switched without a gap.
+/// Takes echo and noise out of a voice, [`FRAMES`] samples at a time at 48 kHz. The result is [`Denoiser::LATE`] such blocks late,
+/// whichever of the two is on, so that they can be switched without a gap.
 pub struct Denoiser {
     forward: spectrum::Forward,
+    clicks: clicks::Clicks,
     echo: echo::Echo,
     /// With the noise still in it, for a strength below 1.
     plain: spectrum::Backward,
@@ -204,6 +206,7 @@ impl Default for Denoiser {
     fn default() -> Self {
         Self {
             forward: spectrum::Forward::new(),
+            clicks: clicks::Clicks::new(),
             echo: echo::Echo::new(),
             plain: spectrum::Backward::new(),
             steady: steady::Steady::new(),
@@ -216,13 +219,17 @@ impl Default for Denoiser {
     }
 }
 impl Denoiser {
+    pub const LATE: usize = 2 + clicks::WAIT;
+
     pub fn process(&mut self, pcm: &mut [f32; FRAMES], voice: &Voice) {
         let input = pcm.map(|x| if x.is_finite() { x * 32768. } else { 0. });
         let spectrum = self.forward.process(&input);
-        self.echo.process(spectrum, if voice.echo { voice.echo_amount.clamp(0., 1.) } else { 0. });
-        // Each stage delays its sound by one block.
-        let dry = std::mem::replace(&mut self.dry, self.plain.process(spectrum));
         let mut strength = if voice.suppression { voice.strength.clamp(0., 1.) } else { 0. };
+        // (first, so that a click is not taken for a voice that echoes)
+        self.clicks.process(spectrum, strength);
+        self.echo.process(spectrum, if voice.echo { voice.echo_amount.clamp(0., 1.) } else { 0. });
+        // Going back to sound and RNNoise delay it by one block each.
+        let dry = std::mem::replace(&mut self.dry, self.plain.process(spectrum));
         let mut wet = dry;
         let before = self.strength.unwrap_or(strength);
         if strength == 0. && before == 0. {
