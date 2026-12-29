@@ -1240,7 +1240,8 @@ impl MixerWindow {
                 ))
             })
             .child(tool("echo", "Echo attenuation", Knob::Echo, voice.echo, "Softens the echo of your room.", |v| v.echo = !v.echo))
-            .child(tool("gate", "Noise gate", Knob::Threshold, voice.gate, "Silent until you speak louder than this.", |v| v.gate = !v.gate))
+            .child(row("low-cut", "Low cut", voice.low_cut, "Removes deep rumble, like a bump on your desk.", |v| v.low_cut = !v.low_cut))
+            .child(tool("gate", "Noise gate", Knob::Threshold, voice.gate, "Opens for a voice louder than this, not for keys.", |v| v.gate = !v.gate))
             .child(tool("auto-gain", "Smart gain control", Knob::Target, voice.auto_gain, "Keeps your voice equally loud, near or far.", |v| {
                 v.auto_gain = !v.auto_gain
             }))

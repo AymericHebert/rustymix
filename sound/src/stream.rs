@@ -43,10 +43,10 @@ impl Control {
         let unread = take(&self.mail.next).and_then(|p| p.cleaner);
         // The stream moves a cleaner it already has over to the new settings.
         let cleaner = settings
-            .cleans()
+            .listens()
             .then(|| if self.cleaning { unread } else { Cleaner::new(self.rate, self.frames).map(Box::new) })
             .flatten();
-        self.cleaning = settings.cleans();
+        self.cleaning = settings.listens();
         let old = self.mail.next.swap(Box::into_raw(Box::new(Program { settings, cleaner })), Ordering::AcqRel);
         debug_assert!(old.is_null());
     }
@@ -111,7 +111,7 @@ impl Stream {
         let Program { settings, cleaner } = &mut *self.now;
         if let Some((old, shaper)) = &mut self.old {
             // Both use the one cleaner if they can, but its strength is the new one's.
-            if old.settings.cleans() && old.cleaner.is_none() {
+            if old.settings.listens() && old.cleaner.is_none() {
                 clean(settings, cleaner, pcm, self.channels);
                 spare.copy_from_slice(pcm);
             } else {
@@ -119,11 +119,11 @@ impl Stream {
                 clean(settings, cleaner, pcm, self.channels);
                 clean(&old.settings, &mut old.cleaner, spare, self.channels);
             }
-            shape(&old.settings, shaper, spare);
+            shape(&old.settings, shaper, spare, old.cleaner.as_deref().or(cleaner.as_deref()));
         } else {
             clean(settings, cleaner, pcm, self.channels);
         }
-        shape(settings, &mut self.shaper, pcm);
+        shape(settings, &mut self.shaper, pcm, cleaner.as_deref());
         if self.old.is_some() {
             for (new, old) in pcm.chunks_exact_mut(self.channels).zip(spare.chunks_exact(self.channels)) {
                 let t = 1. - (self.left as f32 / fade as f32).min(1.);
@@ -146,7 +146,7 @@ impl Stream {
         let Some(mut next) = take(&self.mail.next) else { return };
         // A cleaner starts with silence: let it catch up unheard.
         let warm = if next.cleaner.is_some() { (Denoiser::LATE + 1) * self.fade() } else { 0 };
-        if next.settings.cleans() && next.cleaner.is_none() {
+        if next.settings.listens() && next.cleaner.is_none() {
             next.cleaner = self.now.cleaner.take();
         }
         if !self.now.settings.changes() {
@@ -160,13 +160,13 @@ impl Stream {
 }
 
 fn clean(settings: &Settings, cleaner: &mut Option<Box<Cleaner>>, pcm: &mut [f32], channels: usize) {
-    if let (Some(v), Some(cleaner)) = (settings.voice.as_ref().filter(|v| v.cleans()), cleaner) {
+    if let (Some(v), Some(cleaner)) = (settings.voice.as_ref().filter(|v| v.listens()), cleaner) {
         cleaner.process(pcm, channels, v);
     }
 }
-fn shape(settings: &Settings, shaper: &mut Shaper, pcm: &mut [f32]) {
+fn shape(settings: &Settings, shaper: &mut Shaper, pcm: &mut [f32], cleaner: Option<&Cleaner>) {
     if settings.changes() {
-        shaper.process(pcm, &settings.strip, settings.voice.as_ref());
+        shaper.process(pcm, &settings.strip, settings.voice.as_ref(), cleaner.map(|c| c.denoiser.heard()));
     }
 }
 
@@ -406,6 +406,29 @@ mod tests {
             assert_eq!(play(&mut stream, &mut out, channels, most), 0);
             let late = out.len() / 2;
             assert!(db(&out[late..], &sound[late..]).abs() < 0.05, "{rate} Hz drops sound");
+        }
+    }
+
+    #[test]
+    fn the_gate_knows_a_voice_at_any_rate() {
+        use crate::dsp::signals::{keys, spoken};
+        let gate = Settings { strip: Strip::default(), voice: Some(Voice { gate: true, threshold: -50., ..Voice::default() }) };
+        // (the last one cannot be brought to 48 kHz: there only the loudness counts)
+        for (rate, channels, most) in [(16000, 1, 160), (44100, 2, 441), (48000, 2, 128), (47999, 1, 480)] {
+            let through = |sound: Vec<f32>| {
+                let at = |i: usize| sound[(i as f64 * 48000. / rate as f64) as usize];
+                let sound: Vec<f32> = (0..rate as usize * 4).flat_map(|i| std::iter::repeat_n(at(i), channels)).collect();
+                let mut out = sound.clone();
+                let (mut stream, mut control) = open(rate, channels, most).unwrap();
+                control.set(gate.clone());
+                assert_eq!(play(&mut stream, &mut out, channels, most), 0, "{rate} Hz allocates");
+                // (after the moment in which the gate takes over)
+                let from = rate as usize / 5 * channels;
+                db(&out[from..], &sound[from..])
+            };
+            assert!(through(spoken(4)).abs() < 1., "{rate} Hz: {} dB", through(spoken(4)));
+            let keys = through(keys(4));
+            assert!(if rate == 47999 { keys > -3. } else { keys < -60. }, "{rate} Hz: {keys} dB");
         }
     }
 

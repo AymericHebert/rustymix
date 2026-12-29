@@ -30,6 +30,36 @@ pub fn speech(seconds: usize) -> Vec<f32> {
     });
     voice.collect()
 }
+/// Only what a click is made of: the voice's strongest sounds are lower.
+pub fn high(sound: &[f32]) -> Vec<f32> {
+    let mut out = sound.to_vec();
+    for _ in 0..3 {
+        let mut low = 0.;
+        out.iter_mut().for_each(|x| {
+            low += (*x - low) * 0.18;
+            *x -= low;
+        });
+    }
+    out
+}
+/// Four keys a second, each a click on the way down and a weaker one on the way up.
+pub fn keys(seconds: usize) -> Vec<f32> {
+    let mut seed = 88172645463325252u64;
+    let mut out = vec![0.; 48000 * seconds];
+    for key in 4..4 * seconds - 1 {
+        for (at, loud) in [(0, 0.1), (4300, 0.06)] {
+            for i in 0..1500 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let noise = (seed >> 40) as f32 / (1 << 23) as f32 - 1.;
+                // (at another moment of each syllable)
+                out[key * 12000 + key * 577 % 6000 + at + i] += noise * loud * (-(i as f32) / 240.).exp();
+            }
+        }
+    }
+    high(&out)
+}
 fn rms(samples: &[f32]) -> f32 {
     (samples.iter().map(|x| x * x).sum::<f32>() / samples.len() as f32).sqrt()
 }

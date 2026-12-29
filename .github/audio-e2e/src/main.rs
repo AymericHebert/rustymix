@@ -120,7 +120,7 @@ fn spoken(n: u64) -> f64 {
     at(n / 3) + (at(n / 3 + 1) - at(n / 3)) * (n % 3) as f64 / 3.
 }
 
-/// A test app: `play <device id> tone <hz>`, the same as `call` or `movie`, or `play <device id>` with `noise`, `voice` or `clicks`.
+/// A test app: `play <device id> tone <hz>`, the same as `call` or `movie`, or `play <device id>` with `noise`, `voice`, `keys` or `clicks`.
 fn play(id: &str, kind: &str, hz: f64) -> Result<()> {
     let d = devices(eRender)?.into_iter().find(|d| d.0 == id).expect("device").2;
     unsafe {
@@ -148,6 +148,14 @@ fn play(id: &str, kind: &str, hz: f64) -> Result<()> {
                     "tone" | "call" | "movie" => (n as f64 * hz * TAU / 48000.).sin() * 0.125,
                     "clicks" => if n % 24000 < 24 { 0.5 } else { 0. },
                     "voice" => spoken(n),
+                    // (each 10 ms, four times a second)
+                    "keys" if n % 12000 >= 480 => 0.,
+                    "keys" => {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 7;
+                        seed ^= seed << 17;
+                        (seed >> 32) as f64 / u32::MAX as f64 * 0.2 - 0.1
+                    }
                     _ => {
                         seed ^= seed << 13;
                         seed ^= seed >> 7;
@@ -197,6 +205,8 @@ struct Lab {
     window: bool,
     /// Whether noise is cancelled by DeepFilterNet.
     deep: bool,
+    /// Whether the noise gate and the low cut are on.
+    gate: bool,
 }
 /// The two cables as microphones: one has a driver from before Windows 8.1, whose effects have places of their own.
 const OLD: [usize; 2] = [3, 2];
@@ -223,8 +233,8 @@ impl Lab {
         let config = format!(
             r#"{{"start_with_windows":false,
             "studio":{{"headset":{},"other_outputs":{{{other}}},
-            "strips":[{{}},{{}},{{}},{{}},{{"source":{:?},"output":{:?}}}],"voice":{{"suppression":{clean},"strength":1.0,"deep":{}}}}}}}"#,
-            strip(self.shown, cut), self.ends[mic], self.send, self.deep,
+            "strips":[{{}},{{}},{{}},{{}},{{"source":{:?},"output":{:?}}}],"voice":{{"suppression":{clean},"strength":1.0,"deep":{},"gate":{},"threshold":-50.0,"low_cut":{}}}}}}}"#,
+            strip(self.shown, cut), self.ends[mic], self.send, self.deep, self.gate, self.gate,
         );
         std::fs::write(self.dir.join("config.json"), config).unwrap();
         let log = std::fs::File::options().create(true).append(true).open(self.dir.join("log.txt")).unwrap();
@@ -503,7 +513,7 @@ fn main() -> Result<()> {
         (end(&plays), end(&records))
     };
     let ((headset, ear), (voice, mic)) = (cable(true), cable(false));
-    let mut lab = Lab { dir, mixer: Path::new(&args[1]).canonicalize().unwrap(), failed: vec![], ends: [headset, ear, mic, voice], send: String::new(), other: None, shown: 0, window: false, deep: false };
+    let mut lab = Lab { dir, mixer: Path::new(&args[1]).canonicalize().unwrap(), failed: vec![], ends: [headset, ear, mic, voice], send: String::new(), other: None, shown: 0, window: false, deep: false, gate: false };
     // The engine writes down what Windows asks of it if this exists.
     let data = Path::new(r"C:\ProgramData\RustyMix\engine");
     std::fs::create_dir_all(data).unwrap();
@@ -518,7 +528,8 @@ fn main() -> Result<()> {
     let as0 = [lab.hear_as("call")?, lab.hear_as("movie")?];
     let (delay0, fan0) = (lab.delay()?, lab.fan(OLD, false)?);
     let voice0 = lab.room("voice", OLD, false)?;
-    println!("     voice {voice0:.1} dB");
+    let keys0 = lab.room("keys", OLD, false)?;
+    println!("     voice {voice0:.1} dB, keys {keys0:.1} dB");
     println!("     1 kHz {g0:.2} dB, 10 kHz {c0:.2} dB, rest {n0:.1} dB, delay {delay0:.1} ms, fan {fan0:.1} dB");
 
     println!("\n# the engine on both, with RustyMix never run");
@@ -564,6 +575,18 @@ fn main() -> Result<()> {
     lab.check("dropouts and noise, dB", n, -200. ..=-55.);
     mixer.kill();
     lab.deep = false;
+
+    println!("\n# only the noise gate and the low cut");
+    lab.gate = true;
+    let mixer = lab.mixer(-12., 2, false);
+    for call in [false, true] {
+        let keys = lab.room("keys", OLD, call)?;
+        lab.check(if call { "keys change in a call, dB" } else { "keys change, dB" }, keys - keys0, -300. ..=-30.);
+        let voice = lab.room("voice", OLD, call)?;
+        lab.check(if call { "voice change in a call, dB" } else { "voice change, dB" }, voice - voice0, -1. ..=1.);
+    }
+    mixer.kill();
+    lab.gate = false;
 
     println!("\n# RustyMix is gone, the EQ stays");
     let ([g, _], _) = lab.hear()?;

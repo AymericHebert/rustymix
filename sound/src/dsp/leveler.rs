@@ -1,11 +1,13 @@
 //! Smart gain control: brings a voice to the same loudness, however far the mouth is from the microphone. The first word sets it
 //! quickly. From then on it stays where it is, however a sentence rises and falls, until the voice as a whole has become louder
-//! or quieter. The compressor is what acts on single syllables.
+//! or quieter: slowly for a small change, and soon for someone who has leaned back. The compressor is what acts on single syllables.
 //!
 //! Only speech counts. In a pause the gain stays where it is, or it would go up until the room itself is loud.
 
 /// The most it turns up or down, in dB.
 const MOST: f32 = 24.;
+/// It never makes the noise in the pauses louder than this, in dB.
+const HUSH: f32 = -45.;
 /// Speech rises at least this far above the noise, in dB.
 const ABOVE: f32 = 9.;
 /// Nothing below this is speech, in dB.
@@ -23,6 +25,13 @@ const START: usize = 300;
 const LOOSE: f32 = 3.;
 const CLOSE: f32 = 0.5;
 const SLOW: f32 = 100.;
+/// Words that are this far from how loud the voice was, in dB, for this many steps of speech, mean that the person has moved. Then
+/// it listens and moves at these speeds for `HURRY` steps of speech.
+const FAR: f32 = 6.;
+const AWAY: usize = 120;
+const HURRY: usize = 250;
+const VOICE_MOVED: f32 = 80.;
+const SOON: f32 = 40.;
 
 #[derive(Clone)]
 pub struct Leveler {
@@ -38,6 +47,9 @@ pub struct Leveler {
     /// For how long the sound of now has been speech, and how much speech there was in all, without what may be a key.
     lasting: usize,
     heard: usize,
+    /// For how long the words have been `FAR` off, and for how much longer it hurries.
+    away: usize,
+    hurry: usize,
     /// The gain in dB, and whether it is on its way to another.
     lift: f32,
     moving: bool,
@@ -50,12 +62,12 @@ pub struct Leveler {
 impl Leveler {
     pub fn new(rate: f64) -> Self {
         let glide = (1. / (0.05 * rate)) as f32;
-        Self { hop: (rate / 100.).max(1.) as usize, count: 0, sum: 0., noise: 0., word: 0., speech: None, lasting: 0, heard: 0, lift: 0., moving: false, target: 0., want: 1., gain: 1., glide }
+        Self { hop: (rate / 100.).max(1.) as usize, count: 0, sum: 0., noise: 0., word: 0., speech: None, lasting: 0, heard: 0, away: 0, hurry: 0, lift: 0., moving: false, target: 0., want: 1., gain: 1., glide }
     }
 
-    /// The gain for one sample of this `power`. `target` is the loudness in dB, or `None` to go back to no gain. `open` is
-    /// whether the noise gate lets the sound through.
-    pub fn next(&mut self, power: f32, target: Option<f32>, open: bool) -> f32 {
+    /// The gain for one sample of this `power`. `target` is the loudness in dB, or `None` to go back to no gain. `voice` is
+    /// whether it is one, and the noise gate lets it through.
+    pub fn next(&mut self, power: f32, target: Option<f32>, voice: bool) -> f32 {
         match target {
             Some(target) => {
                 self.sum += power;
@@ -63,10 +75,13 @@ impl Leveler {
                 if self.count >= self.hop {
                     let level = 10. * (self.sum / self.count as f32 + 1e-10).log10();
                     (self.sum, self.count) = (0., 0);
-                    self.hear(level, target.clamp(-40., -6.), open);
+                    self.hear(level, target.clamp(-40., -6.), voice);
                 }
             }
-            None => (self.want, self.lift, self.speech, self.lasting, self.heard, self.sum, self.count) = (1., 0., None, 0, 0, 0., 0),
+            None => {
+                (self.want, self.lift, self.speech, self.lasting, self.heard) = (1., 0., None, 0, 0);
+                (self.away, self.hurry, self.sum, self.count) = (0, 0, 0., 0);
+            }
         }
         self.gain += (self.want - self.gain) * self.glide;
         // (it would only ever come close)
@@ -76,10 +91,10 @@ impl Leveler {
         self.gain
     }
 
-    fn hear(&mut self, level: f32, target: f32, open: bool) {
-        // Every pause shows the noise. Up it follows by 3 dB a second, in case a fan has started.
-        self.noise = level.min(self.noise + 0.03);
-        if open && level > FAINT && level > self.noise + ABOVE {
+    fn hear(&mut self, level: f32, target: f32, voice: bool) {
+        // Every pause shows the noise. In one it soon follows up too, in case a fan has started.
+        self.noise = level.min(self.noise + if voice { 0. } else { (level - self.noise) * 0.03 });
+        if voice && level > FAINT && level > self.noise + ABOVE {
             self.lasting += 1;
             if self.lasting > PRESS {
                 // It starts from what needs no gain. The less it has heard, the more each moment counts.
@@ -89,7 +104,12 @@ impl Leveler {
                 self.heard = (self.heard + 1).min(1000);
                 let word = 10. * self.word.log10();
                 self.speech = Some(match self.speech {
-                    Some(speech) if self.heard as f32 > WORD => speech + (word - speech) * new.max(1. / VOICE),
+                    Some(speech) if self.heard as f32 > WORD => {
+                        let off = word - speech;
+                        self.away = if off.abs() > FAR { self.away + 1 } else { 0 };
+                        self.hurry = if self.away >= AWAY { HURRY } else { self.hurry.saturating_sub(1) };
+                        speech + off * new.max(1. / if self.hurry > 0 { VOICE_MOVED } else { VOICE })
+                    }
                     _ => word + (target - word) * DOUBT * new,
                 });
             }
@@ -100,13 +120,14 @@ impl Leveler {
         let step = target - std::mem::replace(&mut self.target, target);
         let Some(speech) = self.speech else { return };
         self.lift = (self.lift + step).clamp(-MOST, MOST);
-        let off = (target - speech).clamp(-MOST, MOST) - self.lift;
+        let most = (HUSH - self.noise).clamp(0., MOST);
+        let off = (target - speech).clamp(-MOST, most) - self.lift;
         if self.heard < START {
             self.lift += off;
         } else {
             self.moving = off.abs() > if self.moving { CLOSE } else { LOOSE };
             if self.moving && self.lasting > PRESS {
-                self.lift += off / SLOW;
+                self.lift += off / if self.hurry > 0 { SOON } else { SLOW };
             }
         }
         self.want = super::gain(self.lift);
@@ -116,18 +137,23 @@ impl Leveler {
 #[cfg(test)]
 mod tests {
     use super::super::signals::{db, fan, speech, spoken};
-    use super::super::{FRAMES, Processor, SAMPLES};
+    use super::super::{Denoiser, FRAMES, Processor, SAMPLES};
     use crate::{Strip, Voice};
 
-    fn leveled(sound: &[f32], voice: &Voice) -> Vec<f32> {
+    /// What comes out, moved back in step with the input. `voice` gives the settings of every block.
+    fn leveled_with(sound: &[f32], voice: impl Fn(usize) -> Voice) -> Vec<f32> {
         let mut p = Processor::default();
         let mut out = Vec::new();
-        for block in sound.as_chunks::<FRAMES>().0 {
+        let rest = [[0.; FRAMES]; Denoiser::LATE];
+        for (n, block) in sound.as_chunks::<FRAMES>().0.iter().chain(&rest).enumerate() {
             let mut pcm: [f32; SAMPLES] = std::array::from_fn(|i| block[i / 2]);
-            p.process(&mut pcm, &Strip::default(), Some(voice));
+            p.process(&mut pcm, &Strip::default(), Some(&voice(n)));
             out.extend(pcm.iter().step_by(2));
         }
-        out
+        out.split_off(Denoiser::LATE * FRAMES)
+    }
+    fn leveled(sound: &[f32], voice: &Voice) -> Vec<f32> {
+        leveled_with(sound, |_| voice.clone())
     }
     fn on() -> Voice {
         Voice { auto_gain: true, target: -20., ..Voice::default() }
@@ -189,17 +215,33 @@ mod tests {
     }
 
     #[test]
+    fn it_soon_follows_someone_who_moves() {
+        let plain: Vec<f32> = spoken(24).iter().map(|x| x * 0.3).collect();
+        for (change, name) in [(0.25, "away"), (4., "closer")] {
+            let moved: Vec<f32> = plain.iter().enumerate().map(|(i, x)| if i < 10 * 48000 { *x } else { x * change }).collect();
+            let out = leveled(&moved, &on());
+            let gain = |s: usize| db(&out[s * 48000..][..48000], &moved[s * 48000..][..48000]);
+            // (7 seconds, with the pauses between the sentences)
+            let off = [17, 22].map(|s| (gain(s) - gain(9)).abs());
+            assert!((off[0] - 12.).abs() < 3.1 && (off[1] - off[0]).abs() < 1., "{name}: {off:?} dB");
+        }
+    }
+
+    #[test]
+    fn it_does_not_make_a_loud_room_louder() {
+        // Someone far away, with a fan at -60 dB.
+        let sound: Vec<f32> = talk(12, -44.).iter().zip(fan(12, 1.)).map(|(a, b)| a + b * 0.1).collect();
+        let out = leveled(&sound, &on());
+        let room = db(&out[8 * 48000 + 24000..9 * 48000], &[1.]);
+        assert!((-47.0..-43.).contains(&room), "{room} dB");
+    }
+
+    #[test]
     fn another_loudness_counts_at_once() {
         let sound: Vec<f32> = spoken(12).iter().map(|x| x * 0.3).collect();
-        let mut p = Processor::default();
-        let mut gains = Vec::new();
-        for (i, block) in sound.as_chunks::<FRAMES>().0.iter().enumerate() {
-            let mut pcm: [f32; SAMPLES] = std::array::from_fn(|i| block[i / 2]);
-            p.process(&mut pcm, &Strip::default(), Some(&Voice { target: if i < 800 { -30. } else { -28. }, ..on() }));
-            if db(block, &[1.]) > -50. {
-                gains.push((i, db(&pcm, &std::array::from_fn::<f32, SAMPLES, _>(|i| block[i / 2]))));
-            }
-        }
+        let out = leveled_with(&sound, |i| Voice { target: if i < 800 + Denoiser::LATE { -30. } else { -28. }, ..on() });
+        let parts = out.as_chunks::<FRAMES>().0.iter().zip(sound.as_chunks::<FRAMES>().0).enumerate();
+        let gains: Vec<(usize, f32)> = parts.filter(|(_, (_, b))| db(*b, &[1.]) > -50.).map(|(i, (a, b))| (i, db(a, b))).collect();
         let (before, after) = (gains.iter().rfind(|g| g.0 < 800).unwrap().1, gains.iter().find(|g| g.0 > 850).unwrap().1);
         assert!((after - before - 2.).abs() < 0.3, "{before} dB, then {after} dB");
     }
@@ -226,7 +268,7 @@ mod tests {
         assert!((gain(6) - gain(24)).abs() < 0.5, "{} dB, later {} dB", gain(6), gain(24));
         // And with nobody ever speaking it does nothing.
         let quiet = fan(10, 1.);
-        assert_eq!(leveled(&quiet, &on()), quiet);
+        assert!(leveled(&quiet, &on()).iter().zip(&quiet).all(|(a, b)| (a - b).abs() < 1e-6));
     }
 
     #[test]

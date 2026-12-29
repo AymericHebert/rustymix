@@ -25,7 +25,7 @@ By default each app keeps its current output. You can select a device for each p
 It can also shape the sound:
 
 - **An output EQ** for everything your headset or speakers play, with its own settings for each output: ten bands, [AutoEq](https://github.com/jaakkopasanen/AutoEq) headphone downloads, stereo width and smart volume.
-- **Microphone noise cancellation** with RNNoise or the stronger DeepFilterNet, echo attenuation, a gate, smart gain control, a compressor and an EQ. Discord and games keep using your normal microphone.
+- **Microphone noise cancellation** with RNNoise or the stronger DeepFilterNet, echo attenuation, a low cut, a gate that opens for a voice and not for keys, smart gain control, a compressor and an EQ. Discord and games keep using your normal microphone.
 
 Both run inside Windows' own audio engine, with no driver and no virtual cable. Setting them up takes administrator permission once and stops the sound for a few seconds.
 
@@ -118,4 +118,4 @@ The executable is written to `target\release\rustymix.exe`. See the [release gui
 
 ## License and credits
 
-Released under the [MIT license](LICENSE). The audio engine and its setup are adapted from [rustyeq](https://github.com/gelenmedya/rustyeq) by Özer Güzel. The window styling uses code from [HyperTask](https://github.com/gelenmedya/hypertask) and [rustyfiles](https://github.com/gelenmedya/rustyfiles), and HyperGlass is rustyfiles' own glass engine. The font in builds for Linux is [Figtree](https://github.com/erikdkennedy/figtree), under the [SIL Open Font License](assets/fonts/OFL.txt). Noise cancellation uses [nnnoiseless](https://github.com/jneem/nnnoiseless), a Rust version of [RNNoise](https://github.com/xiph/rnnoise), and [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) by Hendrik Schröter, run by [dfn3_rs](https://github.com/TanixLu/dfn3_rs). The SteelSeries receiver protocol is documented by [HeadsetControl](https://github.com/Sapd/HeadsetControl).
+Released under the [MIT license](LICENSE). The audio engine and its setup are adapted from [rustyeq](https://github.com/gelenmedya/rustyeq) by Özer Güzel. The window styling uses code from [HyperTask](https://github.com/gelenmedya/hypertask) and [rustyfiles](https://github.com/gelenmedya/rustyfiles), and HyperGlass is rustyfiles' own glass engine. The font in builds for Linux is [Figtree](https://github.com/erikdkennedy/figtree), under the [SIL Open Font License](assets/fonts/OFL.txt). Noise cancellation uses [nnnoiseless](https://github.com/jneem/nnnoiseless), a Rust version of [RNNoise](https://github.com/xiph/rnnoise), and [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) by Hendrik Schröter, run by [dfn3_rs](https://github.com/TanixLu/dfn3_rs). [Earshot](https://github.com/pykeio/earshot) by Carson M. tells a voice from other sounds. The SteelSeries receiver protocol is documented by [HeadsetControl](https://github.com/Sapd/HeadsetControl).

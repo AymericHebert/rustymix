@@ -80,6 +80,8 @@ pub struct Voice {
     /// Smart gain control, which brings the voice to the loudness `target` in dB.
     pub auto_gain: bool,
     pub target: f32,
+    /// Without the deepest sounds, which no voice has.
+    pub low_cut: bool,
 }
 impl Default for Voice {
     fn default() -> Self {
@@ -99,6 +101,7 @@ impl Default for Voice {
             echo_amount: 0.8,
             auto_gain: false,
             target: -20.,
+            low_cut: false,
         }
     }
 }
@@ -113,18 +116,18 @@ pub struct Settings {
 
 impl Voice {
     /// Whether it needs a [`dsp::Denoiser`].
-    pub fn cleans(&self) -> bool {
-        self.suppression || self.echo
+    pub fn listens(&self) -> bool {
+        self.suppression || self.echo || self.gate || self.auto_gain
     }
 }
 
 impl Settings {
-    pub fn cleans(&self) -> bool {
-        self.voice.as_ref().is_some_and(Voice::cleans)
+    pub fn listens(&self) -> bool {
+        self.voice.as_ref().is_some_and(Voice::listens)
     }
     /// Whether any sound comes out other than it went in.
     pub fn changes(&self) -> bool {
-        let voice = |v: &Voice| v.cleans() || v.gate || v.auto_gain || v.compress || v.muted || v.volume != 1.;
+        let voice = |v: &Voice| v.listens() || v.low_cut || v.compress || v.muted || v.volume != 1.;
         self.strip.shapes() || self.voice.as_ref().is_some_and(voice)
     }
 }
