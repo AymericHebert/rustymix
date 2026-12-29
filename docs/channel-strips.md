@@ -61,7 +61,7 @@ The **noise gate** stays open for 0.2 seconds after your voice falls below the *
 
 **Echo attenuation** softens the echo of the room: what the walls send back later than 50 ms after your voice. It cannot remove the sound of loudspeakers from the microphone, because it does not know what they play. Use headphones for that, or Discord's echo cancellation.
 
-**Smart gain control** brings your voice to the **Loudness** you choose, by up to 24 dB up or down. It finds your voice within the first word and follows it slowly after that. It only listens to speech, so a pause does not turn the noise up. The compressor works on single syllables instead, and the two go together. Turn off Discord's automatic gain control while you use it.
+**Smart gain control** brings your voice to the **Loudness** you choose, by up to 24 dB up or down. It finds your voice within the first word and settles in the first few seconds of speech. After that it stays still while your sentences rise and fall, and moves slowly only when your voice as a whole is more than 3 dB louder or quieter, as when you lean back. It only listens to speech, so a pause does not turn the noise up. The compressor works on single syllables instead, and the two go together. Turn off Discord's automatic gain control while you use it.
 
 ### Without the setup
 
