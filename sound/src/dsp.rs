@@ -1,5 +1,6 @@
 //! The processing itself. State belongs to one stream of sound and is never shared.
 mod clicks;
+pub mod deep;
 mod echo;
 mod leveler;
 mod spectrum;
@@ -201,6 +202,11 @@ pub struct Denoiser {
     strength: Option<f32>,
     /// Blocks until what the noise cancellation remembers from before its rest is through.
     stale: usize,
+    deep: Option<deep::Deep>,
+    /// How much of what is heard comes from `deep`. The rest comes from everything else here.
+    share: Option<f32>,
+    /// For how many blocks the one of the two that is to be heard has been running.
+    awake: usize,
 }
 impl Default for Denoiser {
     fn default() -> Self {
@@ -215,15 +221,51 @@ impl Default for Denoiser {
             dry: [0.; FRAMES],
             strength: None,
             stale: 0,
+            deep: deep::Deep::new(),
+            share: None,
+            awake: 0,
         }
     }
 }
 impl Denoiser {
     pub const LATE: usize = 2 + clicks::WAIT;
+    /// How many blocks one way of cancelling noise runs unheard before it takes over from the other: what it remembers from before
+    /// its rest has to be through, and it has to know the noise.
+    const READY: usize = 20;
 
     pub fn process(&mut self, pcm: &mut [f32; FRAMES], voice: &Voice) {
         let input = pcm.map(|x| if x.is_finite() { x * 32768. } else { 0. });
-        let spectrum = self.forward.process(&input);
+        let to = if voice.suppression && voice.deep && self.deep.is_some() { 1. } else { 0. };
+        let before = *self.share.get_or_insert(to);
+        if before == to {
+            self.awake = 0;
+        } else {
+            // (at the end of a rest)
+            if self.awake == 0 {
+                match &mut self.deep {
+                    Some(deep) if to == 1. => deep.forget(),
+                    _ => (self.strength, self.stale) = (None, 3),
+                }
+            }
+            self.awake += 1;
+        }
+        let share = if self.awake > Self::READY { to } else { before };
+        self.share = Some(share);
+        // Only one of them works, but for the moment in which the other takes over.
+        let usual = if before < 1. || to < 1. { self.usual(&input, voice) } else { [0.; FRAMES] };
+        let deep = match &mut self.deep {
+            Some(deep) if before > 0. || to > 0. => deep.process(&input, voice),
+            _ => [0.; FRAMES],
+        };
+        for (i, x) in pcm.iter_mut().enumerate() {
+            let share = before + (share - before) * (i + 1) as f32 / FRAMES as f32;
+            *x = (usual[i] + share * (deep[i] - usual[i])) / 32768.;
+        }
+    }
+
+    /// Everything but [`deep`].
+    fn usual(&mut self, input: &[f32; FRAMES], voice: &Voice) -> [f32; FRAMES] {
+        let spectrum = self.forward.process(input);
         let mut strength = if voice.suppression { voice.strength.clamp(0., 1.) } else { 0. };
         // (first, so that a click is not taken for a voice that echoes)
         self.clicks.process(spectrum, strength);
@@ -244,10 +286,10 @@ impl Denoiser {
             }
         }
         self.strength = Some(strength);
-        for (i, x) in pcm.iter_mut().enumerate() {
+        std::array::from_fn(|i| {
             let strength = before + (strength - before) * (i + 1) as f32 / FRAMES as f32;
-            *x = (dry[i] + strength * (wet[i] - dry[i])) / 32768.;
-        }
+            dry[i] + strength * (wet[i] - dry[i])
+        })
     }
 }
 

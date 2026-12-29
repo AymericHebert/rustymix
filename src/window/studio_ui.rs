@@ -1229,16 +1229,16 @@ impl MixerWindow {
                 "Removes fans, keys and other steady noise.",
                 |v| v.suppression = !v.suppression,
             ))
-            .child(
-                row(
+            .when(rustymix_sound::dsp::deep::works(), |el| {
+                el.child(row(
                     "deep",
                     "DeepFilterNet",
                     voice.suppression && voice.deep,
                     "Stronger noise cancellation. Uses more of the processor.",
                     // (one of the two ways to cancel noise, so it brings that along)
                     |v| (v.suppression, v.deep) = (true, !(v.suppression && v.deep)),
-                ),
-            )
+                ))
+            })
             .child(tool("echo", "Echo attenuation", Knob::Echo, voice.echo, "Softens the echo of your room.", |v| v.echo = !v.echo))
             .child(tool("gate", "Noise gate", Knob::Threshold, voice.gate, "Silent until you speak louder than this.", |v| v.gate = !v.gate))
             .child(tool("auto-gain", "Smart gain control", Knob::Target, voice.auto_gain, "Keeps your voice equally loud, near or far.", |v| {

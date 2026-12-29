@@ -430,6 +430,7 @@ mod tests {
             echo: [false, true, true][i % 3],
             strength: 0.,
             echo_amount: 0.,
+            deep: i % 2 == 1,
             ratio: i as f32,
             ..Voice::default()
         };
