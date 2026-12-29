@@ -25,13 +25,16 @@ impl Deep {
     }
     /// Sound as RNNoise takes it, at the strength of 16-bit numbers.
     pub fn process(&mut self, pcm: &[f32; FRAMES], voice: &Voice) -> [f32; FRAMES] {
-        let mut clean = pcm.map(|x| x / 32768.);
+        let mut clean = pcm.map(|x| x / 32768. * LOUDER);
         self.net.process(&mut clean, voice.strength.clamp(0., 1.));
-        let spectrum = self.forward.process(&clean.map(|x| x * 32768.));
+        let spectrum = self.forward.process(&clean.map(|x| x * 32768. / LOUDER));
         self.echo.process(spectrum, if voice.echo { voice.echo_amount.clamp(0., 1.) } else { 0. });
         self.backward.process(spectrum)
     }
 }
+
+/// It hears the microphone 20 dB louder than it is, because it takes a very quiet voice for noise. It has no upper limit.
+const LOUDER: f32 = 10.;
 
 /// Whether this PC can run it fast enough for live sound. The app does not offer it otherwise.
 pub fn works() -> bool {
@@ -48,7 +51,10 @@ struct Net(Box<dfn3_rs::Denoiser>);
 const _: () = assert!(dfn3_rs::ALGORITHM_DELAY + FRAMES == Denoiser::LATE * FRAMES && dfn3_rs::FRAME_SIZE == FRAMES);
 impl Net {
     fn new() -> Self {
-        Self(Box::new(dfn3_rs::Denoiser::new()))
+        let mut net = dfn3_rs::Denoiser::new();
+        // To save work it can silence whatever it guesses to be only noise. It guesses wrong too often, and cuts holes into a voice.
+        net.set_thresholds(f32::NEG_INFINITY, f32::INFINITY, f32::INFINITY);
+        Self(Box::new(net))
     }
     fn reset(&mut self) {
         self.0.reset();
@@ -63,7 +69,7 @@ impl Net {
 
 #[cfg(test)]
 mod tests {
-    use super::super::signals::{db, fan, speech};
+    use super::super::signals::{db, fan, speech, spoken};
     use super::super::{Denoiser, FRAMES};
     use crate::Voice;
 
@@ -129,6 +135,27 @@ mod tests {
             let out = through(&noise, |_| Voice { suppression: true, strength, deep: true, ..Voice::default() });
             let left = db(&out[96000..], &noise[96000..out.len()]);
             assert!(left < most, "strength {strength}: {left} dB");
+        }
+    }
+
+    #[test]
+    fn a_voice_is_never_taken_for_noise() {
+        if !super::works() {
+            return;
+        }
+        // From a loud voice to one that is 40 dB quieter, in a room with a fan 25 dB below it.
+        for quieter in [0., 20., 40.] {
+            let level = 10f32.powf(-quieter / 20.);
+            let voice: Vec<f32> = spoken(8).iter().map(|x| x * level).collect();
+            let noise = fan(8, 1.);
+            let gain = 10f32.powf((-25. - db(&noise, &voice)) / 20.);
+            let sound: Vec<f32> = voice.iter().zip(noise).map(|(a, b)| a + b * gain).collect();
+            let out = through(&sound, |_| Voice { suppression: true, strength: 1., deep: true, ..Voice::default() });
+            for from in [2, 4, 6] {
+                let second = from * 48000..(from + 1) * 48000;
+                let change = db(&out[second.clone()], &voice[second]);
+                assert!(change.abs() < 2., "{quieter} dB quieter, second {from}: {change} dB");
+            }
         }
     }
 }

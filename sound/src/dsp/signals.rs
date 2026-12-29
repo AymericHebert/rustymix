@@ -89,3 +89,9 @@ fn suppression_reduces_stationary_noise() {
     println!("Noise reduction: {:.1} dB", 20. * (input / output).log10());
     assert!(output < input * 0.5)
 }
+/// A sentence said over and over by eSpeak NG, for what tells a person from any other sound. (16-bit numbers, 16 kHz)
+pub fn spoken(seconds: usize) -> Vec<f32> {
+    let said = include_bytes!("spoken.pcm").as_chunks::<2>().0;
+    let at = |i: usize| i16::from_le_bytes(said[i % said.len()]) as f32 / 32768.;
+    (0..48000 * seconds).map(|i| at(i / 3) + (at(i / 3 + 1) - at(i / 3)) * (i % 3) as f32 / 3.).collect()
+}

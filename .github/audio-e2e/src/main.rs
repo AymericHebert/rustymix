@@ -112,18 +112,12 @@ fn analyse<const N: usize>(v: &[f64], hz: [f64; N]) -> ([f64; N], f64) {
     (levels, rms(&rest))
 }
 
-/// Someone who says two vowels in turn, at `t` seconds. A neural network takes plainer sounds for noise.
-fn voice(t: f64) -> f64 {
-    let turn = 130. * t + 20. * (1. - (TAU * 0.6 * t).cos()) / (TAU * 0.6);
-    let open = ((t % 0.3 / 0.22).min(1.) * TAU / 2.).sin();
-    // Where a mouth makes each of them loudest.
-    let (a, b) = if t % 0.6 < 0.3 { (700., 1200.) } else { (350., 2100.) };
-    let near = |hz: f64, at: f64, width: f64| 1. / (1. + ((hz - at) / width).powi(2));
-    let tones = (1..32).map(f64::from).map(|h| {
-        let hz = 130. * h;
-        (turn * h * TAU).sin() * (near(hz, a, 90.) + 0.6 * near(hz, b, 130.) + 0.25 * near(hz, 2700., 200.) + 0.02)
-    });
-    tones.sum::<f64>() * open * 0.05
+/// A sentence that eSpeak NG says over and over (16-bit numbers, 16 kHz). A neural network takes made-up tones for noise.
+const SPOKEN: &[u8] = include_bytes!("../../../sound/src/dsp/spoken.pcm");
+fn spoken(n: u64) -> f64 {
+    let said = SPOKEN.as_chunks::<2>().0;
+    let at = |i: u64| i16::from_le_bytes(said[i as usize % said.len()]) as f64 / 32768. * 0.3;
+    at(n / 3) + (at(n / 3 + 1) - at(n / 3)) * (n % 3) as f64 / 3.
 }
 
 /// A test app: `play <device id> tone <hz>`, the same as `call` or `movie`, or `play <device id>` with `noise`, `voice` or `clicks`.
@@ -153,7 +147,7 @@ fn play(id: &str, kind: &str, hz: f64) -> Result<()> {
                 let x = match kind {
                     "tone" | "call" | "movie" => (n as f64 * hz * TAU / 48000.).sin() * 0.125,
                     "clicks" => if n % 24000 < 24 { 0.5 } else { 0. },
-                    "voice" => voice(n as f64 / 48000.),
+                    "voice" => spoken(n),
                     _ => {
                         seed ^= seed << 13;
                         seed ^= seed >> 7;
@@ -324,12 +318,12 @@ impl Lab {
     fn fan(&self, ends: [usize; 2], call: bool) -> Result<f64> {
         self.room("noise", ends, call)
     }
-    /// The same of any sound a test app plays.
+    /// The same of any sound a test app plays. (of a voice the whole sentence, wherever in it this starts)
     fn room(&self, kind: &str, [room, mic]: [usize; 2], call: bool) -> Result<f64> {
         let fan = self.app("fan.exe", &self.ends[room], kind, 0.);
         let ear = Ear::new(open(&self.end(mic, eCapture)?, call)?)?;
         sleep(4000);
-        let sound = ear.listen(2000)?;
+        let sound = ear.listen(if kind == "voice" { SPOKEN.len() as u64 / 32 } else { 2000 })?;
         fan.kill();
         Ok(rms(&sound))
     }
