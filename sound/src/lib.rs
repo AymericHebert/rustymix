@@ -64,6 +64,8 @@ impl Strip {
 pub struct Voice {
     pub suppression: bool,
     pub strength: f32,
+    /// Noise cancellation with DeepFilterNet in the place of RNNoise. Not connected yet: nothing reads it.
+    pub deep: bool,
     pub gate: bool,
     pub threshold: f32,
     pub compress: bool,
@@ -84,6 +86,7 @@ impl Default for Voice {
         Self {
             suppression: false,
             strength: 0.8,
+            deep: false,
             gate: false,
             threshold: -48.,
             compress: false,

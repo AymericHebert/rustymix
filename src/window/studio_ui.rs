@@ -1127,7 +1127,7 @@ impl MixerWindow {
             }));
         let small_box = |k: Knob| self.number_box(k, f, color, p, cx).flex_none().w(px(104.));
         type Set = fn(&mut crate::studio::Voice);
-        let tool = |id: &'static str, name: &'static str, k: Knob, on: bool, help: &'static str, set: Set| {
+        let row = |id: &'static str, name: &'static str, on: bool, help: &'static str, set: Set| {
             h_flex()
                 .flex_none()
                 .h(px(59.))
@@ -1145,7 +1145,9 @@ impl MixerWindow {
                         )
                         .child(words(help, 12., p.sub)),
                 )
-                .child(small_box(k).when(!on, |el| el.opacity(0.45)))
+        };
+        let tool = |id: &'static str, name: &'static str, k: Knob, on: bool, help: &'static str, set: Set| {
+            row(id, name, on, help, set).child(small_box(k).when(!on, |el| el.opacity(0.45)))
         };
         self.scrolling()
             .pb(px(10.))
@@ -1227,6 +1229,16 @@ impl MixerWindow {
                 "Removes fans, keys and other steady noise.",
                 |v| v.suppression = !v.suppression,
             ))
+            .child(
+                row(
+                    "deep",
+                    "DeepFilterNet",
+                    voice.suppression && voice.deep,
+                    "Stronger noise cancellation. Uses more of the processor.",
+                    // (one of the two ways to cancel noise, so it brings that along)
+                    |v| (v.suppression, v.deep) = (true, !(v.suppression && v.deep)),
+                ),
+            )
             .child(tool("echo", "Echo attenuation", Knob::Echo, voice.echo, "Softens the echo of your room.", |v| v.echo = !v.echo))
             .child(tool("gate", "Noise gate", Knob::Threshold, voice.gate, "Silent until you speak louder than this.", |v| v.gate = !v.gate))
             .child(tool("auto-gain", "Smart gain control", Knob::Target, voice.auto_gain, "Keeps your voice equally loud, near or far.", |v| {
