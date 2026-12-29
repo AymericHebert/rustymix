@@ -7,6 +7,8 @@ description = "RustyMix's sound settings and processing, shared by the app and t
 publish = false
 
 [dependencies]
+# DeepFilterNet3, for live sound: no memory is taken while it runs. The exact version, because it is part of Windows' audio.
+dfn3_rs = "=0.1.2"
 nnnoiseless = { version = "0.5", default-features = false }
 realfft = "3"
 serde = { version = "1", features = ["derive"] }

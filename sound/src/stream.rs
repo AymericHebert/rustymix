@@ -377,7 +377,10 @@ mod tests {
         let on = Settings { strip: Strip::default(), voice: Some(voice) };
         // RNNoise's Fourier transform plans itself once on every thread.
         Denoiser::default().process(&mut [0.; FRAMES], on.voice.as_ref().unwrap());
-        for (rate, channels, most) in [(16000, 1, 160), (44100, 2, 441), (48000, 1, 480), (48000, 2, 128), (96000, 2, 960)] {
+        let rates = [(16000, 1, 160), (44100, 2, 441), (48000, 1, 480), (48000, 2, 128), (96000, 2, 960)];
+        for (deep, (rate, channels, most)) in [false, true].into_iter().flat_map(|deep| rates.map(|r| (deep, r))) {
+            let mut on = on.clone();
+            on.voice.as_mut().unwrap().deep = deep;
             let mut seed = 88172645463325252u64;
             let noise = (0..rate as usize * 5).flat_map(|_| {
                 seed ^= seed << 13;

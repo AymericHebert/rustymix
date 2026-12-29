@@ -33,38 +33,37 @@ impl Deep {
     }
 }
 
-/// Whether this PC can run it. The app does not offer it otherwise.
+/// Whether this PC can run it fast enough for live sound. The app does not offer it otherwise.
 pub fn works() -> bool {
-    Net::WORKS
+    // (what its quick way of calculating needs; without that it is many times slower)
+    #[cfg(target_arch = "x86_64")]
+    return is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c");
+    #[cfg(not(target_arch = "x86_64"))]
+    return false;
 }
 
-/// Holds the place of DeepFilterNet, which is not in yet: as late as that, and so quiet at full strength that a test hears which
-/// of the two ways is at work. Nothing but the tests runs it.
-struct Net {
-    past: [[f32; FRAMES]; Net::LATE],
-    frame: usize,
-}
+/// DeepFilterNet3. It takes memory only in `new`.
+struct Net(Box<dfn3_rs::Denoiser>);
+// (going to frequencies and back for the echo takes the one block that is left)
+const _: () = assert!(dfn3_rs::ALGORITHM_DELAY + FRAMES == Denoiser::LATE * FRAMES && dfn3_rs::FRAME_SIZE == FRAMES);
 impl Net {
-    const WORKS: bool = cfg!(test);
-    /// In blocks. (Going to frequencies and back for the echo takes one more.)
-    const LATE: usize = Denoiser::LATE - 1;
-
     fn new() -> Self {
-        Self { past: [[0.; FRAMES]; Net::LATE], frame: 0 }
+        Self(Box::new(dfn3_rs::Denoiser::new()))
     }
     fn reset(&mut self) {
-        *self = Self::new();
+        self.0.reset();
     }
     fn process(&mut self, pcm: &mut [f32; FRAMES], strength: f32) {
-        std::mem::swap(pcm, &mut self.past[self.frame]);
-        self.frame = (self.frame + 1) % Net::LATE;
-        pcm.iter_mut().for_each(|x| *x *= 1. - strength);
+        // It leaves as much of the noise as this many dB turn it down. (100 is the same as all of them.)
+        let most = if strength < 0.9999 { -20. * (1. - strength).log10() } else { 100. };
+        self.0.set_attenuation_limit_smooth(most, std::time::Duration::from_millis(10));
+        self.0.process_frame(pcm);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::signals::{db, speech};
+    use super::super::signals::{db, fan, speech};
     use super::super::{Denoiser, FRAMES};
     use crate::Voice;
 
@@ -100,15 +99,36 @@ mod tests {
 
     #[test]
     fn it_works_only_when_it_is_chosen() {
-        let sound = speech(3);
+        if !super::works() {
+            return;
+        }
+        let sound: Vec<f32> = speech(4).iter().zip(fan(4, 1.)).map(|(a, b)| a + b).collect();
         let voice = |suppression, deep| Voice { suppression, strength: 1., deep, echo: true, echo_amount: 0., ..Voice::default() };
-        let level = |out: &[f32]| db(&out[48000..], &sound[48000..out.len()]);
-        // (what stands in for the network leaves nothing over)
-        assert!(level(&through(&sound, |_| voice(true, true))) < -60.);
-        assert!(level(&through(&sound, |_| voice(true, false))) > -20.);
-        assert!(level(&through(&sound, |_| voice(false, true))).abs() < 0.1, "without noise cancellation it rests");
+        let (deep, usual) = (through(&sound, |_| voice(true, true)), through(&sound, |_| voice(true, false)));
+        // How far apart two results are in the last second, next to the sound itself.
+        let apart = |a: &[f32], b: &[f32]| {
+            let off: Vec<f32> = a[144000..].iter().zip(&b[144000..]).map(|(a, b)| a - b).collect();
+            db(&off, &sound[144000..a.len()])
+        };
+        let far = apart(&deep, &usual);
+        assert!(far > -20., "the two sound different: {far} dB");
+        assert!(apart(&through(&sound, |_| voice(false, true)), &sound) < -60., "without noise cancellation it rests");
         // A quick change of mind ends where the last choice was.
-        assert!(level(&through(&sound, |i| voice(true, i > 30 || i % 7 == 0))) < -60.);
-        assert!(level(&through(&sound, |i| voice(true, i < 30 && i % 7 == 0))) > -20.);
+        let (on, off) = (through(&sound, |i| voice(true, i > 30 || i % 7 == 0)), through(&sound, |i| voice(true, i < 30 && i % 7 == 0)));
+        assert!(apart(&on, &deep) < far - 10., "{} dB, {far} dB", apart(&on, &deep));
+        assert!(apart(&off, &usual) < far - 10., "{} dB, {far} dB", apart(&off, &usual));
+    }
+
+    #[test]
+    fn it_takes_noise_out() {
+        if !super::works() {
+            return;
+        }
+        let noise = fan(5, 1.);
+        for (strength, most) in [(1., -25.), (0.8, -12.)] {
+            let out = through(&noise, |_| Voice { suppression: true, strength, deep: true, ..Voice::default() });
+            let left = db(&out[96000..], &noise[96000..out.len()]);
+            assert!(left < most, "strength {strength}: {left} dB");
+        }
     }
 }

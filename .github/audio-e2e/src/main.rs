@@ -186,6 +186,8 @@ struct Lab {
     /// The output shown, and whether the window is open.
     shown: usize,
     window: bool,
+    /// Whether noise is cancelled by DeepFilterNet.
+    deep: bool,
 }
 /// The two cables as microphones: one has a driver from before Windows 8.1, whose effects have places of their own.
 const OLD: [usize; 2] = [3, 2];
@@ -212,8 +214,8 @@ impl Lab {
         let config = format!(
             r#"{{"start_with_windows":false,
             "studio":{{"headset":{},"other_outputs":{{{other}}},
-            "strips":[{{}},{{}},{{}},{{}},{{"source":{:?},"output":{:?}}}],"voice":{{"suppression":{clean},"strength":1.0}}}}}}"#,
-            strip(self.shown, cut), self.ends[mic], self.send,
+            "strips":[{{}},{{}},{{}},{{}},{{"source":{:?},"output":{:?}}}],"voice":{{"suppression":{clean},"strength":1.0,"deep":{}}}}}}}"#,
+            strip(self.shown, cut), self.ends[mic], self.send, self.deep,
         );
         std::fs::write(self.dir.join("config.json"), config).unwrap();
         let log = std::fs::File::options().create(true).append(true).open(self.dir.join("log.txt")).unwrap();
@@ -488,7 +490,7 @@ fn main() -> Result<()> {
         (end(&plays), end(&records))
     };
     let ((headset, ear), (voice, mic)) = (cable(true), cable(false));
-    let mut lab = Lab { dir, mixer: Path::new(&args[1]).canonicalize().unwrap(), failed: vec![], ends: [headset, ear, mic, voice], send: String::new(), other: None, shown: 0, window: false };
+    let mut lab = Lab { dir, mixer: Path::new(&args[1]).canonicalize().unwrap(), failed: vec![], ends: [headset, ear, mic, voice], send: String::new(), other: None, shown: 0, window: false, deep: false };
     // The engine writes down what Windows asks of it if this exists.
     let data = Path::new(r"C:\ProgramData\RustyMix\engine");
     std::fs::create_dir_all(data).unwrap();
@@ -532,6 +534,18 @@ fn main() -> Result<()> {
     let delay = lab.delay()?;
     lab.check("added delay, ms", delay - delay0, -11. ..=11.);
     mixer.kill();
+
+    println!("\n# noise cancellation with DeepFilterNet");
+    lab.deep = true;
+    let mixer = lab.mixer(-12., 2, true);
+    for call in [false, true] {
+        let fan = lab.fan(OLD, call)?;
+        lab.check(if call { "fan change in a call, dB" } else { "fan change, dB" }, fan - fan0, -200. ..=-12.);
+    }
+    let ([_, _], n) = lab.hear()?;
+    lab.check("dropouts and noise, dB", n, -200. ..=-55.);
+    mixer.kill();
+    lab.deep = false;
 
     println!("\n# RustyMix is gone, the EQ stays");
     let ([g, _], _) = lab.hear()?;

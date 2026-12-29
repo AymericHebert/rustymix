@@ -55,6 +55,8 @@ Every program that records from the microphone now gets the processed sound. The
 
 Three stages remove noise: the first turns down short clicks, such as keys, the second takes out what stays the same, such as a fan or hiss, and RNNoise then takes out other sounds that are not a voice. Together they delay the microphone by 40 ms. Keys get much quieter between words, but some of them can still be heard while you speak. Moving the microphone closer to your mouth and away from the keyboard helps most. A note held for more than about two seconds, as in singing, fades like a fan does. Turn the noise cancellation off for that.
 
+**DeepFilterNet** cancels noise with a larger neural network, in the place of those three stages. It takes out far more of keys and other sudden sounds, above all between words. **Suppression** still says how much: at less than 100% it leaves some of the noise in, so use 90 to 100% against keys. The delay stays 40 ms. It uses about three times as much of the processor as the usual way, some 3% of one core. It needs a processor with AVX2, as most from Intel and AMD of the last ten years have; on others the switch is not there. Everything else on the page works with it, though you may need less echo attenuation.
+
 The **noise gate** stays open for 0.2 seconds after your voice falls below the **Threshold**, so that the quiet end of a word gets through. If words are still cut off, lower the threshold.
 
 **Echo attenuation** softens the echo of the room: what the walls send back later than 50 ms after your voice. It cannot remove the sound of loudspeakers from the microphone, because it does not know what they play. Use headphones for that, or Discord's echo cancellation.
