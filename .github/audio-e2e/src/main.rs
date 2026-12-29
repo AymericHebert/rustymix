@@ -112,7 +112,21 @@ fn analyse<const N: usize>(v: &[f64], hz: [f64; N]) -> ([f64; N], f64) {
     (levels, rms(&rest))
 }
 
-/// A test app: `play <device id> tone <hz>`, the same as `call` or `movie`, `play <device id> noise` or `play <device id> clicks`.
+/// Someone who says two vowels in turn, at `t` seconds. A neural network takes plainer sounds for noise.
+fn voice(t: f64) -> f64 {
+    let turn = 130. * t + 20. * (1. - (TAU * 0.6 * t).cos()) / (TAU * 0.6);
+    let open = ((t % 0.3 / 0.22).min(1.) * TAU / 2.).sin();
+    // Where a mouth makes each of them loudest.
+    let (a, b) = if t % 0.6 < 0.3 { (700., 1200.) } else { (350., 2100.) };
+    let near = |hz: f64, at: f64, width: f64| 1. / (1. + ((hz - at) / width).powi(2));
+    let tones = (1..32).map(f64::from).map(|h| {
+        let hz = 130. * h;
+        (turn * h * TAU).sin() * (near(hz, a, 90.) + 0.6 * near(hz, b, 130.) + 0.25 * near(hz, 2700., 200.) + 0.02)
+    });
+    tones.sum::<f64>() * open * 0.05
+}
+
+/// A test app: `play <device id> tone <hz>`, the same as `call` or `movie`, or `play <device id>` with `noise`, `voice` or `clicks`.
 fn play(id: &str, kind: &str, hz: f64) -> Result<()> {
     let d = devices(eRender)?.into_iter().find(|d| d.0 == id).expect("device").2;
     unsafe {
@@ -139,6 +153,7 @@ fn play(id: &str, kind: &str, hz: f64) -> Result<()> {
                 let x = match kind {
                     "tone" | "call" | "movie" => (n as f64 * hz * TAU / 48000.).sin() * 0.125,
                     "clicks" => if n % 24000 < 24 { 0.5 } else { 0. },
+                    "voice" => voice(n as f64 / 48000.),
                     _ => {
                         seed ^= seed << 13;
                         seed ^= seed >> 7;
@@ -306,8 +321,12 @@ impl Lab {
         unreachable!()
     }
     /// The level of a fan as a program hears it from the microphone `mic`, the end of a cable played into at `room`.
-    fn fan(&self, [room, mic]: [usize; 2], call: bool) -> Result<f64> {
-        let fan = self.app("fan.exe", &self.ends[room], "noise", 0.);
+    fn fan(&self, ends: [usize; 2], call: bool) -> Result<f64> {
+        self.room("noise", ends, call)
+    }
+    /// The same of any sound a test app plays.
+    fn room(&self, kind: &str, [room, mic]: [usize; 2], call: bool) -> Result<f64> {
+        let fan = self.app("fan.exe", &self.ends[room], kind, 0.);
         let ear = Ear::new(open(&self.end(mic, eCapture)?, call)?)?;
         sleep(4000);
         let sound = ear.listen(2000)?;
@@ -504,6 +523,8 @@ fn main() -> Result<()> {
     println!("     15 s of it: rest {long0:.1} dB");
     let as0 = [lab.hear_as("call")?, lab.hear_as("movie")?];
     let (delay0, fan0) = (lab.delay()?, lab.fan(OLD, false)?);
+    let voice0 = lab.room("voice", OLD, false)?;
+    println!("     voice {voice0:.1} dB");
     println!("     1 kHz {g0:.2} dB, 10 kHz {c0:.2} dB, rest {n0:.1} dB, delay {delay0:.1} ms, fan {fan0:.1} dB");
 
     println!("\n# the engine on both, with RustyMix never run");
@@ -539,8 +560,11 @@ fn main() -> Result<()> {
     lab.deep = true;
     let mixer = lab.mixer(-12., 2, true);
     for call in [false, true] {
+        // (it leaves nothing at all of a fan, as a microphone would that has lost its sound: so a voice has to come through whole)
         let fan = lab.fan(OLD, call)?;
-        lab.check(if call { "fan change in a call, dB" } else { "fan change, dB" }, fan - fan0, -200. ..=-12.);
+        lab.check(if call { "fan change in a call, dB" } else { "fan change, dB" }, fan - fan0, -300. ..=-20.);
+        let voice = lab.room("voice", OLD, call)?;
+        lab.check(if call { "voice change in a call, dB" } else { "voice change, dB" }, voice - voice0, -2. ..=2.);
     }
     let ([_, _], n) = lab.hear()?;
     lab.check("dropouts and noise, dB", n, -200. ..=-55.);
