@@ -13,10 +13,15 @@ mod corner;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod glass;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod games;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod hold;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod icon;
 mod look;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod model;
+mod paste;
 mod platform;
 mod shared;
 mod studio;
@@ -40,6 +45,8 @@ mod setup {
 mod audio;
 #[cfg(windows)]
 mod headset;
+#[cfg(windows)]
+mod programs;
 #[cfg(windows)]
 mod tray;
 
@@ -116,7 +123,10 @@ fn main() {
 
     start_audio(&shared);
     #[cfg(windows)]
-    headset::spawn(shared.clone());
+    {
+        headset::spawn(shared.clone());
+        programs::spawn(shared.clone());
+    }
 
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
@@ -227,7 +237,7 @@ fn give_back(shared: &Shared) {
     if shared.lock().uninstalled {
         return;
     }
-    shared.lock().restore_and_stop = true;
+    shared.lock().stop();
     let since = Instant::now();
     while !shared.lock().stopped && since.elapsed() < Duration::from_millis(1500) {
         std::thread::sleep(Duration::from_millis(10));
@@ -391,7 +401,7 @@ pub fn shutdown(cx: &mut App) {
     }
     state.quitting = true;
     let shared = state.shared.clone();
-    shared.lock().restore_and_stop = true;
+    shared.lock().stop();
     cx.spawn(async move |cx| {
         let since = Instant::now();
         while !shared.lock().stopped && since.elapsed() < Duration::from_millis(1500) {
@@ -409,11 +419,51 @@ pub fn shutdown(cx: &mut App) {
 }
 
 /// Away from Windows there is no audio engine: made-up apps and devices and, with `RUSTYMIX_DEMO_WHEEL`, a pretend headset, so
-/// the window can be tried. `RUSTYMIX_DEMO_ENGINE` pretends that the EQ and the microphone are set up.
+/// the window can be tried. `RUSTYMIX_DEMO_ENGINE` pretends that the EQ and the microphone are set up, `RUSTYMIX_DEMO_GAME` that a
+/// game with a profile is in front, and `RUSTYMIX_DEMO_SONAR` that Sonar runs too.
 #[cfg(not(windows))]
 mod demo {
     use crate::shared::{Headset, Health, LiveApp, MicChange, Shared};
     use crate::studio::Device;
+
+    /// A made-up icon: a rounded tile of one colour with a shape on it.
+    fn icon([r, g, b]: [u8; 3], shape: fn(f32, f32) -> bool) -> Option<crate::shared::Icons> {
+        const SIDE: u32 = 64;
+        let pixel = |i: u32| {
+            let at = |v: u32| (v as f32 + 0.5) / SIDE as f32 * 2. - 1.;
+            let (x, y) = (at(i % SIDE), at(i / SIDE));
+            let out = ((x.abs() - 0.6).max(0.)).hypot((y.abs() - 0.6).max(0.));
+            if out > 0.36 { [0; 4] } else if shape(x, y) { [255; 4] } else { [b, g, r, 255] }
+        };
+        crate::icon::icons(SIDE, &(0..SIDE * SIDE).flat_map(pixel).collect::<Vec<_>>())
+    }
+
+    /// The programs: their names, and icons for some.
+    fn programs(s: &mut crate::shared::State) {
+        let ring = |x: f32, y: f32| (0.3..0.46).contains(&x.hypot(y)) || (x.abs() < 0.07 || y.abs() < 0.07) && x.hypot(y) < 0.62;
+        let all = [
+            ("cs2.exe", "Counter-Strike 2", icon([214, 140, 40], ring)),
+            ("steam.exe", "Steam", icon([38, 88, 140], |x, y| (x - 0.2).hypot(y + 0.2) < 0.26 || (x + 0.3).hypot(y - 0.3) < 0.17)),
+            ("discord.exe", "Discord", icon([88, 101, 242], |x, y| (x.abs() - 0.22).hypot(y) < 0.14)),
+            ("spotify.exe", "Spotify", icon([30, 170, 80], |x, y| [-0.3, 0., 0.28].iter().any(|t| (y - t - x * x * 0.3).abs() < 0.07) && x.abs() < 0.5)),
+            ("firefox.exe", "Firefox", icon([230, 100, 40], |x, y| x.hypot(y) < 0.48 && (x - 0.2).hypot(y + 0.2) > 0.36)),
+            ("obs64.exe", "OBS", icon([70, 72, 80], |x, y| (0.34..0.5).contains(&x.hypot(y)))),
+            ("rocketleague.exe", "Rocket League", icon([190, 50, 50], |x, y| x.abs() + y.abs() < 0.48)),
+            ("eldenring.exe", "Elden Ring", None),
+            ("bg3.exe", "Baldur's Gate 3", None),
+        ];
+        for (key, name, icons) in all {
+            let program = crate::games::Program { name: name.into(), path: String::new() };
+            if let Some(icons) = icons {
+                std::sync::Arc::make_mut(&mut s.icons).insert(key.into(), icons);
+            }
+            match key {
+                "eldenring.exe" | "bg3.exe" | "obs64.exe" => s.open_programs.push((key.into(), program)),
+                _ => _ = s.config.programs.insert(key.into(), program),
+            }
+        }
+        s.config.programs.insert("obs64.exe".into(), crate::games::Program { name: "OBS".into(), ..Default::default() });
+    }
 
     pub fn spawn(shared: Shared) {
         std::thread::spawn(move || {
@@ -428,8 +478,16 @@ mod demo {
                 default: id != "speakers",
                 ..Default::default()
             });
+            let game = std::env::var_os("RUSTYMIX_DEMO_GAME").is_some();
             {
                 let mut s = shared.lock();
+                programs(&mut s);
+                s.sonar = std::env::var_os("RUSTYMIX_DEMO_SONAR").is_some();
+                if game {
+                    for (key, eq) in [("cs2.exe", 1), ("rocketleague.exe", 2)] {
+                        s.config.games.insert(key.into(), crate::profiles::builtins()[eq].clone());
+                    }
+                }
                 s.devices = devices.to_vec();
                 s.config.studio.strips[crate::studio::MIC].source = "mic".into();
                 s.hardware = Some(("mic".into(), 0.85, false, 0.));
@@ -448,6 +506,8 @@ mod demo {
                         let on = s.config.studio.headset.output == "phones";
                         s.engine[0] = if on { s.engine[1].clone() } else { Health::Absent };
                     }
+                    s.game = Some("cs2.exe".to_string()).filter(|k| game && s.config.games.contains_key(k));
+                    s.follow_game();
                     let change = s.mic_request.take();
                     if let Some(mic) = &mut s.hardware {
                         match change {

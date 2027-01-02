@@ -147,6 +147,14 @@ pub struct Config {
     pub theme: ThemeChoice,
     /// Glass behind the window, where the PC can draw it.
     pub hyperglass_enabled: bool,
+    /// Each game's own profile, by its program (see `games`).
+    pub games: BTreeMap<AppKey, crate::studio::Equalizer>,
+    /// The game whose profile plays now, and what it took the place of.
+    pub playing: Option<crate::games::Playing>,
+    /// The names and places of the programs that were seen.
+    pub programs: BTreeMap<AppKey, crate::games::Program>,
+    /// The user does not want to be told that Sonar runs too.
+    pub sonar_is_fine: bool,
 }
 
 impl Default for Config {
@@ -173,6 +181,10 @@ impl Default for Config {
             start_with_windows: false,
             theme: ThemeChoice::System,
             hyperglass_enabled: true,
+            games: BTreeMap::new(),
+            playing: None,
+            programs: BTreeMap::new(),
+            sonar_is_fine: false,
         }
     }
 }
@@ -229,6 +241,8 @@ const DEFAULT_MEDIA: &[&str] = &[
 impl Config {
     pub fn updated(mut self) -> Self {
         self.studio = self.studio.updated();
+        // (RustyMix ended without a chance to)
+        self.play(None);
         self
     }
 

@@ -15,6 +15,9 @@ The window is small and opens over the tray icon. How it works is in [docs/compa
 | `src/main.rs`, `src/corner.rs`, `src/tray.rs`, `src/platform.rs` | Start, opening and closing the window, where it goes on the screen, tray icon, what only Windows has |
 | `src/model.rs`, `src/shared.rs` | Settings (`Config`), and the state shared between the window and the audio thread |
 | `src/audio.rs`, `src/audio/policy.rs`, `src/hold.rs` | Volumes, which output each app plays on, and apps that set their own volume |
+| `src/games.rs`, `src/programs.rs`, `src/icon.rs` | A game's own profile and when it plays; which program is in front, real names and icons |
+| `src/profiles.rs`, `src/paste.rs` | Ready-made EQs and downloads; an EQ out of copied text |
+| `src/headset.rs`, `src/arctis.rs` | The ChatMix wheel of SteelSeries headsets |
 | `src/studio.rs`, `src/setup.rs` | EQ and microphone settings, and putting the engine on a device |
 | `engine/`, `sound/` | The part that runs inside Windows' own audio process, and the sound processing |
 | `.github/audio-e2e/` | Tests that play and record real sound on Windows |
@@ -30,6 +33,8 @@ The window is small and opens over the tray icon. How it works is in [docs/compa
   Raising it makes everyone allow the setup again.
 - Quit gives every app its own volume and output back (`give_back` and `shutdown` in `main.rs`). Every new way to end the
   program has to go through it.
+- While a game's profile plays, `studio.headset.eq` holds that, and `Config::playing` the user's own. Choose another output with
+  `Config::choose_output` and stop with `State::stop`, or the user's own EQ gets lost.
 - An app silently losing its sound is the worst bug this program can have, because the engine runs inside Windows' audio.
 - Do not switch off or loosen a test to make it pass.
 - Text in the window is short and plain. Keep the credits in the README.
@@ -39,6 +44,7 @@ The window is small and opens over the tray icon. How it works is in [docs/compa
 - "Output" and "Input" are the names, not "Headset" and "Microphone EQ". Output is turquoise.
 - Game, Chat, Media and Aux have no EQ of their own.
 - Every output keeps its own EQ.
+- Profiles for games are a list of their own in Profiles. The Mixer shows apps with their icon and name.
 - The theme choice is a simple row, not cards. The switches of a page stand in one column, just after its longest text.
 - The tabs are Mixer, Equalizer, Profiles, Microphone, Apps, Settings. The headset is in Settings.
 - Few sliders. The other numbers are boxes: a click never changes the value, a sideways drag moves on from the value it has.
@@ -67,7 +73,8 @@ DISPLAY=:7 RUSTYMIX_CONFIG_DIR=$(mktemp -d) RUSTYMIX_DEMO_ENGINE=1 ./target/debu
 sleep 5; DISPLAY=:7 import -window root window.png
 ```
 
-`RUSTYMIX_DEMO_WHEEL=1` adds a headset with a ChatMix wheel. Real sound, the tray icon and HyperGlass exist only on Windows.
+`RUSTYMIX_DEMO_WHEEL=1` adds a headset with a ChatMix wheel, `RUSTYMIX_DEMO_GAME=1` a game with a profile in front, and
+`RUSTYMIX_DEMO_SONAR=1` a running Sonar. Real sound, the tray icon and HyperGlass exist only on Windows.
 
 GitHub's Windows PCs do the rest:
 

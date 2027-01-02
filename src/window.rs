@@ -21,7 +21,7 @@ use gpui_kit::*;
 
 use crate::glass::{Glass, Poll};
 use crate::look::{self, Palette, Sources, Tone};
-use crate::model::{AppKey, Balance, Category, Config, ThemeChoice, display_name};
+use crate::model::{AppKey, Balance, Category, Config, ThemeChoice};
 use crate::shared::{AppFilter, Headset, LiveApp, Shared};
 use crate::studio::MIC;
 
@@ -83,6 +83,9 @@ enum Menu {
     NewApps,
     /// The group of an app.
     App(AppKey),
+    /// The profile of a game, and the programs to add to the games.
+    Game(AppKey),
+    AddGame,
 }
 
 struct Open {
@@ -146,6 +149,11 @@ struct Frame {
     headset: Option<Headset>,
     balance: Balance,
     engine_error: Option<String>,
+    /// The game being played that has a profile.
+    game: Option<AppKey>,
+    icons: std::sync::Arc<HashMap<AppKey, crate::shared::Icons>>,
+    open_programs: Vec<(AppKey, crate::games::Program)>,
+    sonar: bool,
 }
 
 pub struct MixerWindow {
@@ -436,7 +444,7 @@ impl MixerWindow {
             let s = self.shared.lock();
             (s.config.clone(), s.apps.clone(), s.config.use_wheel && s.headset.is_some(), s.mic_peak, s.hardware.clone())
         };
-        self.studio.sync(&config.studio, peak, hardware, window, cx);
+        self.studio.sync(&config, peak, hardware, window, cx);
         for app in &apps {
             let v = config.app_volume(&app.key) * 100.;
             let state = self.app_slider(&app.key, v, cx);
@@ -506,6 +514,10 @@ impl MixerWindow {
             headset: s.headset.clone(),
             balance: s.balance(),
             engine_error: s.engine_error.clone(),
+            game: s.game.clone(),
+            icons: s.icons.clone(),
+            open_programs: s.open_programs.clone(),
+            sonar: s.sonar,
         }
     }
 }
@@ -683,6 +695,8 @@ impl MixerWindow {
             Menu::Device(i, source) => (264., self.device_menu(*i, *source, f, p, cx)),
             Menu::Shape => (140., self.shape_menu(f, p, cx)),
             Menu::Engine(i) => (252., self.engine_menu(*i, f, p, cx)),
+            Menu::Game(key) => (190., self.game_menu(key, f, p, cx)),
+            Menu::AddGame => (230., self.add_game_menu(f, p, cx)),
             Menu::NewApps => (150., self.group_menu(f.config.unassigned, p, cx, |c, to| c.unassigned = to)),
             Menu::App(key) => {
                 let k = key.clone();
@@ -771,7 +785,9 @@ impl MixerWindow {
         const GAP: f32 = 4.;
         const EDGE: f32 = 12.;
         let width = (crate::corner::SIZE[0] - 2. * EDGE - 4. * GAP) / 5.;
-        let high = (FADER - missing(window)).max(70.);
+        let sonar = f.sonar && !f.config.sonar_is_fine;
+        const NOTE: f32 = 32.;
+        let high = (FADER - missing(window) - if sonar { NOTE } else { 0. }).max(70.);
         let mut columns: Vec<AnyElement> = Category::ALL.into_iter().map(|c| self.group_column(c, high, f, p, cx)).collect();
         columns.push(self.mic_column(high, f, p, cx));
         let studio = &f.config.studio;
@@ -785,6 +801,23 @@ impl MixerWindow {
         let balance = balance_look(f.balance.position(), p);
         v_flex()
             .size_full()
+            .when(sonar, |el| {
+                el.child(
+                    h_flex()
+                        .flex_none()
+                        .h(px(NOTE))
+                        .pl(px(SIDE))
+                        .pr(px(SIDE - 6.))
+                        .gap(px(8.))
+                        .bg(p.tile)
+                        .child(icon("icons/info.svg", p.accent, 14.))
+                        .child(words("SteelSeries Sonar is running too. Close it so they don't clash.", 12., p.ink).flex_1().min_w_0())
+                        .child(picture("sonar-fine", "icons/x.svg", "Hide this", p.sub, p).on_click(cx.listener(|t, _, _, cx| {
+                            t.change(|c| c.sonar_is_fine = true);
+                            cx.notify()
+                        }))),
+                )
+            })
             .child(
                 h_flex()
                     .flex_none()
@@ -930,10 +963,21 @@ impl MixerWindow {
         let chips: Vec<_> = here
             .iter()
             .map(|a| {
-                let name: SharedString = display_name(&a.key).into();
+                let name: SharedString = f.config.name_of(&a.key).into();
+                let face = portrait(f.icons.get(&a.key), &a.key, &name, 17., p);
                 let on = one.as_ref().is_some_and(|o| o.key == a.key);
                 let (key, palette, shown) = (a.key.clone(), *p, name.clone());
-                chip(SharedString::from(format!("app-{}", a.key)), name, true, p)
+                quiet(SharedString::from(format!("app-{}", a.key)), p)
+                    .h(px(26.))
+                    .pl(px(6.))
+                    .pr(px(9.))
+                    .gap(px(7.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .bg(p.tile)
+                    .child(face)
+                    .child(words(name, 12., p.ink))
                     .when(!on, |el| el.bg(transparent_black()).border_color(p.border))
                     .aria_toggled(if on { accesskit::Toggled::True } else { accesskit::Toggled::False })
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -970,7 +1014,7 @@ impl MixerWindow {
             )
             .when_some(one, |el, a| {
                 let volume = f.config.app_volume(&a.key);
-                let name = display_name(&a.key);
+                let name = f.config.name_of(&a.key);
                 let state = self.app_slider(&a.key, volume * 100., cx);
                 el.child(
                     h_flex()
@@ -1046,7 +1090,7 @@ impl MixerWindow {
     fn app_row(&self, key: AppKey, playing: bool, f: &Frame, p: &Palette, cx: &Context<Self>) -> impl IntoElement + use<> {
         let c = f.config.category_of(&key);
         let hidden = f.config.hidden_apps.contains(&key);
-        let name = display_name(&key);
+        let name = f.config.name_of(&key);
         let program = if key == crate::model::SYSTEM_SOUNDS { "Windows" } else { &key };
         let about = match (hidden, playing) {
             (true, _) => format!("{program} · muted"),
@@ -1075,6 +1119,7 @@ impl MixerWindow {
             .gap(px(6.))
             .rounded(px(8.))
             .hover(move |s| s.bg(over))
+            .child(div().flex_none().mr(px(5.)).when(hidden, |el| el.opacity(0.5)).child(portrait(f.icons.get(&key), &key, &name, 28., p)))
             .child(
                 v_flex()
                     .flex_1()

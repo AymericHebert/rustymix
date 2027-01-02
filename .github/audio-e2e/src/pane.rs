@@ -162,6 +162,47 @@ fn count(area: RECT, [r, g, b]: [i32; 3]) -> usize {
     found
 }
 
+/// Plays a "game" that has a profile. The settings on the disk tell which EQ is on.
+fn game(pane: &Pane, settings: &Path, check: &mut impl FnMut(&str, bool)) -> Result<()> {
+    let text = || std::fs::read_to_string(settings).unwrap_or_default().split_whitespace().collect::<String>();
+    let soon = |seconds: u32, ok: &dyn Fn(&str) -> bool| {
+        (0..seconds * 4).any(|_| {
+            sleep(250);
+            ok(&text())
+        })
+    };
+    let playing = |t: &str| t.contains(r#""playing":{"game":"charmap.exe""#) && t.contains(r#""preamp":-3.5"#);
+    let own = |t: &str| t.contains(r#""playing":null"#);
+    let game = Kid(Command::new("charmap.exe").spawn().unwrap());
+    let found = (0..40).find_map(|_| {
+        sleep(250);
+        unsafe { FindWindowW(w!("MyUniqueWindowClass"), None).or_else(|_| FindWindowW(None, w!("Character Map"))) }.ok()
+    });
+    let Some(window) = found else {
+        game.kill();
+        check("the game's window opens", false);
+        return Ok(());
+    };
+    // (only who was clicked last may put a window in front)
+    let mut at = RECT::default();
+    unsafe { GetWindowRect(window, &mut at)? };
+    click_at(POINT { x: (at.left + at.right) / 2, y: at.top + 12 })?;
+    check("a game in front plays its profile", soon(10, &playing));
+    check("the program's own name is known", soon(5, &|t| t.contains("CharacterMap")));
+    // RustyMix over the game changes nothing
+    pane.click(EQUALIZER)?;
+    picture("8 Equalizer, a game in front");
+    sleep(12_000);
+    check("the profile goes on under RustyMix's own window", playing(&text()));
+    pane.click((203, 22))?;
+    pane.click((360, 105))?;
+    sleep(1500);
+    picture("8 Profiles, Games");
+    game.kill();
+    check("the own EQ comes back when the game closes", soon(10, &own));
+    pane.click(SETTINGS)
+}
+
 /// `audio-e2e window path\to\rustymix.exe`: the window opens above the clock and goes away again, every page shows, and Quit ends it.
 /// Saves pictures.
 pub fn run(mixer: &str) -> Result<()> {
@@ -169,6 +210,8 @@ pub fn run(mixer: &str) -> Result<()> {
     let dir = std::env::temp_dir().join("rustymix-window");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    let settings = dir.join("config.json");
+    std::fs::write(&settings, r#"{"games":{"charmap.exe":{"name":"For the game","preamp":-3.5}}}"#).unwrap();
     let mut failed = 0;
     let mut check = |what: &str, ok: bool| {
         println!("{} {what}", if ok { "ok  " } else { "FAIL" });
@@ -221,14 +264,15 @@ pub fn run(mixer: &str) -> Result<()> {
     }
     pane.scroll_down()?;
     picture("7 Settings, the end");
+    game(&pane, &settings, &mut check)?;
     // (what ending a task politely does, and Alt+F4)
     unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0))? };
     check("closing it leaves RustyMix by the clock", pane.becomes(false) && app.0.try_wait().unwrap().is_none());
     let _ = unsafe { SetCursorPos(work.left + 250, work.top + 20) };
     // the handle with the colour is in one of two oranges, see `docs/icon.py`
     for (light, name, colour, other) in [
-        (false, "8 A dark taskbar", [255, 144, 104], [196, 67, 26]),
-        (true, "9 A light taskbar", [196, 67, 26], [255, 144, 104]),
+        (false, "9 A dark taskbar", [255, 144, 104], [196, 67, 26]),
+        (true, "10 A light taskbar", [196, 67, 26], [255, 144, 104]),
     ] {
         taskbar(light);
         picture(name);
@@ -243,7 +287,7 @@ pub fn run(mixer: &str) -> Result<()> {
     });
     check("Quit ends it", gone);
     if !gone {
-        picture("10 not ended");
+        picture("11 not ended");
         app.kill();
     }
     assert_eq!(failed, 0, "see FAIL above");

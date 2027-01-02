@@ -25,6 +25,7 @@ By default each app keeps its current output. You can select a device for each p
 It can also shape the sound:
 
 - **An output EQ** for everything your headset or speakers play, with its own settings for each output: ten bands, [AutoEq](https://github.com/jaakkopasanen/AutoEq) headphone downloads, stereo width and smart volume.
+- **A profile for each game**: it plays while the game is in front, and your own comes back afterwards.
 - **Microphone noise cancellation** with RNNoise or the stronger DeepFilterNet, echo attenuation, a low cut, a gate that opens for a voice and not for keys, smart gain control, a compressor and an EQ. Discord and games keep using your normal microphone.
 
 Both run inside Windows' own audio engine, with no driver and no virtual cable. Setting them up takes administrator permission once and stops the sound for a few seconds.
@@ -35,7 +36,9 @@ See [how it works and its limits](docs/channel-strips.md).
 | --- | --- |
 | <img src="docs/pictures/equalizer.png" width="400" alt="Ten bands as a graph, with the numbers of the chosen band below"> | <img src="docs/pictures/microphone.png" width="400" alt="Microphone level, a test to hear yourself, noise cancellation, echo attenuation, noise gate and smart gain control"> |
 | **Profiles** | **Apps** |
-| <img src="docs/pictures/profiles.png" width="400" alt="Ready-made and saved EQs, and a search for headphones"> | <img src="docs/pictures/apps.png" width="400" alt="Every app with its group, and an eye to hide and mute it"> |
+| <img src="docs/pictures/profiles.png" width="400" alt="Ready-made and saved EQs, and a search for headphones"> | <img src="docs/pictures/apps.png" width="400" alt="Every app with its icon and group, and an eye to hide and mute it"> |
+| **Games** | **A game in front** |
+| <img src="docs/pictures/games.png" width="400" alt="Games, each with its own profile"> | <img src="docs/pictures/game-equalizer.png" width="400" alt="The equalizer while a game's profile plays, with a button to go back to your own"> |
 
 ## Install
 
@@ -59,6 +62,8 @@ RustyMix is not signed, so Windows SmartScreen or Defender may warn about it. Ea
 | Select an output | In **Mixer**, click Game, Chat, Media or Aux and choose its **Output** below. With **Windows default**, the apps follow the output you choose in Windows, also after you quit. |
 | Tune your headset | Open **Equalizer → Output** and click **Set up output EQ** once. Then drag a bar in the graph up or down. For exact values, pull a box such as **Gain** sideways, or use the arrow keys on it. |
 | Find headphone EQ | Open **Profiles → Online**, search for your headphones and click **Download**, then **Apply**. |
+| Give a game its own EQ | Start the game, open **Profiles → Games** and add it under **Choose a program**. Then pick its profile. It plays on the output chosen in **Equalizer** while the game is in front. |
+| Use an EQ someone shared | Copy a Sonar share link, text from AutoEq or Equalizer APO, or ten numbers from low to high. Then click **Paste** in **Profiles**. |
 | Clean up the mic | Open **Microphone** and click **Set up the microphone** once. |
 | Group apps | In **Mixer**, drag an app from under the sliders onto **Game**, **Chat**, **Media** or **Aux**. In **Apps**, choose its group from the list. |
 | Adjust volume | Use a group slider to adjust several apps together. Each app keeps its own relative level. |
@@ -70,7 +75,7 @@ RustyMix is not signed, so Windows SmartScreen or Defender may warn about it. Ea
 
 ### Optional SteelSeries wheel
 
-Turn on **Settings → Use the SteelSeries ChatMix wheel** for an Arctis 7+, 7P+, 7X+ or 7+ Destiny receiver. The on-screen slider takes over when the wheel is disabled or the receiver is disconnected.
+Turn on **Settings → Use the SteelSeries ChatMix wheel** for the receiver of an Arctis 7+, 7P+, 7X+ or 7+ Destiny, or of an Arctis Nova 7 or 7X of either generation. The Nova 7 has not been tried on a real headset yet, so please [report](https://github.com/AymericHebert/rustymix/issues) how it goes. The on-screen slider takes over when the wheel is disabled or the receiver is disconnected.
 
 ### Settings and background audio
 
@@ -79,7 +84,9 @@ Turn on **Settings → Use the SteelSeries ChatMix wheel** for an Arctis 7+, 7P+
 - The mix stays active while the window is closed. Use **Quit**, in Settings or in the icon's menu, to give every open app its own volume back, including hidden ones, and every app its own output.
 - Settings and app assignments are saved in `%APPDATA%\rustymix\config.json`. If that file cannot be read, RustyMix starts with fresh settings and keeps the old file beside it as `config.unread.json`.
 - An app that keeps putting back a volume of its own is left at it for a while, and **Apps** says so. Moving its slider tries again.
-- SteelSeries Sonar is not listed and keeps its own volume and output. Two mixers would undo each other's work.
+- SteelSeries Sonar is not listed and keeps its own volume and output. The Mixer tells you when it runs too, because two mixers undo each other's work.
+- A game's profile waits ten seconds before it gives way to your own EQ, so a quick look at a chat changes nothing. If you change the EQ during a game, **Equalizer** asks whether to keep that for the game.
+- RustyMix goes online only when you open **Profiles → Online** or download from it (AutoEq, on GitHub), or paste a Sonar link (SteelSeries' server).
 
 ## Uninstall
 
@@ -120,4 +127,4 @@ The executable is written to `target\release\rustymix.exe`. See the [release gui
 
 ## License and credits
 
-Released under the [MIT license](LICENSE). The audio engine and its setup are adapted from [rustyeq](https://github.com/gelenmedya/rustyeq) by Özer Güzel. The window styling uses code from [HyperTask](https://github.com/gelenmedya/hypertask) and [rustyfiles](https://github.com/gelenmedya/rustyfiles), and HyperGlass is rustyfiles' own glass engine. The font in builds for Linux is [Figtree](https://github.com/erikdkennedy/figtree), under the [SIL Open Font License](assets/fonts/OFL.txt). Noise cancellation uses [nnnoiseless](https://github.com/jneem/nnnoiseless), a Rust version of [RNNoise](https://github.com/xiph/rnnoise), and [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) by Hendrik Schröter, run by [dfn3_rs](https://github.com/TanixLu/dfn3_rs). [Earshot](https://github.com/pykeio/earshot) by Carson M. tells a voice from other sounds. The SteelSeries receiver protocol is documented by [HeadsetControl](https://github.com/Sapd/HeadsetControl). Telling which app a web page inside it belongs to, and staying out of Sonar's way, follow [BaseDeck](https://github.com/OverbuiltWorks/BaseDeck).
+Released under the [MIT license](LICENSE). The audio engine and its setup are adapted from [rustyeq](https://github.com/gelenmedya/rustyeq) by Özer Güzel. The window styling uses code from [HyperTask](https://github.com/gelenmedya/hypertask) and [rustyfiles](https://github.com/gelenmedya/rustyfiles), and HyperGlass is rustyfiles' own glass engine. The font in builds for Linux is [Figtree](https://github.com/erikdkennedy/figtree), under the [SIL Open Font License](assets/fonts/OFL.txt). Noise cancellation uses [nnnoiseless](https://github.com/jneem/nnnoiseless), a Rust version of [RNNoise](https://github.com/xiph/rnnoise), and [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) by Hendrik Schröter, run by [dfn3_rs](https://github.com/TanixLu/dfn3_rs). [Earshot](https://github.com/pykeio/earshot) by Carson M. tells a voice from other sounds. The SteelSeries receiver protocol is documented by [HeadsetControl](https://github.com/Sapd/HeadsetControl). Telling which app a web page inside it belongs to, staying out of Sonar's way, the profiles for games, reading a pasted EQ and the Nova 7 receivers follow [BaseDeck](https://github.com/OverbuiltWorks/BaseDeck).

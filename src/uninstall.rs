@@ -1,6 +1,5 @@
 //! Takes RustyMix off this PC, with everything it has put there. First what can fail or be refused: the volumes go back and Windows
 //! gets rid of the engine ([`begin`]). Then the user's settings and the program itself ([`erase`]), which nothing needs any more.
-use crate::model::display_name;
 use crate::shared::{Shared, State, config_path};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -8,7 +7,7 @@ use std::time::{Duration, Instant};
 /// Gives the apps their sound back and removes the engine. If that does not work out, RustyMix goes on as before.
 pub fn begin(shared: &Shared) -> Result<(), String> {
     // The volumes first: once Windows' audio has restarted, the apps may no longer be there to give them back to.
-    shared.lock().restore_and_stop = true;
+    shared.lock().stop();
     let since = Instant::now();
     while !shared.lock().stopped {
         if since.elapsed() > Duration::from_secs(10) {
@@ -116,7 +115,7 @@ fn remove_program(exe: &Path) -> std::io::Result<()> {
 pub fn missed(s: &State) -> Vec<String> {
     let (config, balance) = (&s.config, s.balance());
     let changed = |k: &String| (config.session_level(k, balance) - config.app_volume(k)).abs() > 0.01;
-    config.app_volume.keys().filter(|k| changed(k) && !s.apps.iter().any(|a| a.key == **k)).map(|k| display_name(k)).collect()
+    config.app_volume.keys().filter(|k| changed(k) && !s.apps.iter().any(|a| a.key == **k)).map(|k| config.name_of(k)).collect()
 }
 
 #[cfg(test)]
@@ -159,6 +158,6 @@ mod tests {
         s.apps.push(crate::shared::LiveApp { key: "open.exe".into(), ..Default::default() });
         assert!(missed(&s).is_empty());
         s.config.channel_mut(crate::model::Category::Game).volume = 0.5;
-        assert_eq!(missed(&s), [display_name("game.exe")]);
+        assert_eq!(missed(&s), ["Game"]);
     }
 }

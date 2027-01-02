@@ -5,6 +5,7 @@ use gpui_kit::accesskit::Toggled;
 use gpui_kit::component::spinner::Spinner;
 use crate::shared::Health;
 use crate::studio::{DEFAULT, Device, Equalizer, Filter, HEADSET, NAMES, Studio, cable_end};
+use crate::paste::{self, Found, Pasted};
 use crate::{dsp::Coeff, profiles};
 
 pub(super) struct StudioUi {
@@ -22,7 +23,29 @@ pub(super) struct StudioUi {
     query: Entity<InputState>,
     tab: usize,
     offset: usize,
+    /// The game whose profile was last drawn, and the gains then.
+    playing: (Option<AppKey>, [f32; 10]),
+    paste: Option<Paste>,
+    /// Counts the pastes, so that an answer that comes late is not taken for that of a newer one.
+    pastes: usize,
+    paste_name: Entity<InputState>,
 }
+
+/// What came of a click on Paste.
+enum Paste {
+    /// The link is being followed.
+    Waiting,
+    Found(Box<Found>),
+    /// Why there is nothing, where more is known than that there is none.
+    Nothing(&'static str),
+}
+
+/// The tabs of the Profiles page.
+const LISTS: [&str; 5] = ["All saved", "Online", "Favorites", "My library", "Games"];
+const ONLINE: usize = 1;
+const GAMES: usize = 4;
+/// The line about the game being played, over the graph, and how much room it takes from that.
+const GAME: f32 = 38.;
 
 /// What the pointer has taken hold of.
 #[derive(Clone, Copy)]
@@ -190,17 +213,29 @@ impl StudioUi {
             query,
             tab: 0,
             offset: 0,
+            playing: Default::default(),
+            paste: None,
+            pastes: 0,
+            paste_name: cx.new(|cx| InputState::new(window, cx).placeholder("Name")),
         }
     }
 
     pub(super) fn sync(
         &mut self,
-        s: &Studio,
+        c: &Config,
         peak: f32,
         hardware: Option<(String, f32, bool, f32)>,
         window: &mut Window,
         cx: &mut Context<MixerWindow>,
     ) {
+        let s = &c.studio;
+        let (game, gains) = (c.playing.as_ref().map(|p| p.game.clone()), s.headset.eq.bands.map(|b| b.db));
+        let before = std::mem::replace(&mut self.playing, (game, gains));
+        // A game's profile came or went: the curve moves over to it, and what the pointer holds is no longer there.
+        if before.0 != self.playing.0 && self.channel == HEADSET {
+            self.held = None;
+            self.gliding = Some((before.1, std::time::Instant::now()));
+        }
         if self.peaks.len() == WAVE {
             self.peaks.pop_front();
         }
@@ -278,6 +313,10 @@ fn curve(bands: [crate::studio::Band; 10]) -> impl Fn(f32) -> f32 {
 
 /// A profile as a small line.
 fn spark(eq: &Equalizer, color: Hsla, p: &Palette) -> impl IntoElement + use<> {
+    line(eq, color, p).flex_none().w(px(84.)).h(px(28.))
+}
+
+fn line(eq: &Equalizer, color: Hsla, p: &Palette) -> Canvas<()> {
     let (db, axis) = (curve(eq.bands), p.track);
     canvas(
         |_, _, _| (),
@@ -296,9 +335,15 @@ fn spark(eq: &Equalizer, color: Hsla, p: &Palette) -> impl IntoElement + use<> {
             }
         },
     )
-    .flex_none()
-    .w(px(84.))
-    .h(px(28.))
+}
+
+/// `name`, with a number if there is another profile of that name.
+fn free_name(s: &Studio, name: &str) -> String {
+    let taken = |n: &str| s.library.contains_key(n) || profiles::builtins().iter().any(|eq| eq.name == n);
+    if !taken(name) {
+        return name.into();
+    }
+    (2..).map(|j| format!("{name} {j}")).find(|n| !taken(n)).unwrap_or_default()
 }
 
 /// What the microphone does just now, whoever sets its level: Windows, or RustyMix where it carries the sound itself.
@@ -472,7 +517,7 @@ impl MixerWindow {
                     let before = t.studio.gains(&t.shared.lock().config.studio.strip(i).eq, cx).0;
                     t.change(|c| {
                         if i == HEADSET {
-                            c.studio.choose_output(&id);
+                            c.choose_output(&id);
                             return;
                         }
                         let strip = c.studio.strip_mut(i);
@@ -784,6 +829,8 @@ impl MixerWindow {
                     .child(icon("icons/chevron-down.svg", p.sub, 12.)),
             );
         let over = p.hover;
+        let game = if mic { None } else { self.game_line(f, p, cx) };
+        let graph = if game.is_some() { GRAPH - GAME - 4. } else { GRAPH };
         self.scrolling()
             .child(
                 h_flex()
@@ -794,6 +841,7 @@ impl MixerWindow {
                     .child(div().flex().flex_1().min_w_0().child(self.device_button(i, mic, NAMES[i], 12., f, p, cx)))
                     .child(self.engine_status(i, f, p, cx)),
             )
+            .children(game)
             .child(
                 h_flex()
                     .flex_none()
@@ -830,7 +878,7 @@ impl MixerWindow {
                 div()
                     .relative()
                     .flex_none()
-                    .h(px(GRAPH))
+                    .h(px(graph))
                     .mt(px(4.))
                     .rounded(px(9.))
                     .overflow_hidden()
@@ -1314,8 +1362,10 @@ impl MixerWindow {
         let query = query.trim();
         let s = &f.config.studio;
         let list = self.scrolling().h_auto().flex_1().min_h_0().px(px(14.)).pb(px(8.));
-        let list = if tab == 1 {
+        let list = if tab == ONLINE {
             self.online(list, i, query, f, p, cx)
+        } else if tab == GAMES {
+            self.games_list(list, query, f, p, cx)
         } else {
             let rows: Vec<_> = profiles::builtins()
                 .into_iter()
@@ -1339,7 +1389,7 @@ impl MixerWindow {
                 3 if query.is_empty() => "What you save or download is kept here",
                 _ => "No matching profiles",
             };
-            list.when(rows.is_empty(), |el| el.child(nothing(none, p))).children(rows).when(tab == 0 && !query.is_empty(), |el| {
+            list.children(self.paste_card(p, window, cx)).when(rows.is_empty(), |el| el.child(nothing(none, p))).children(rows).when(tab == 0 && !query.is_empty(), |el| {
                 el.child(words("Headphone corrections are under Online.", 12., p.sub).py(px(10.)).text_center())
             })
         };
@@ -1355,19 +1405,293 @@ impl MixerWindow {
                     .child(field(&self.studio.query, "Search profiles or headphones", true, p, window, cx).flex_1()),
             )
             .child(h_flex().flex_none().h(px(36.)).items_start().px(px(SIDE)).gap(px(6.)).children(
-                ["All saved", "Online", "Favorites", "My library"].into_iter().enumerate().map(|(j, label)| {
+                LISTS.into_iter().enumerate().map(|(j, label)| {
                     chip(label, label, tab == j, p).on_click(Self::on(cx, move |t| {
                         t.studio.tab = j;
                         t.studio.offset = 0;
                         t.scroll.set_offset(Default::default());
                         // The list of headphones, the first time it is looked at.
-                        if j == 1 && t.shared.lock().catalog.entries.is_empty() {
+                        if j == ONLINE && t.shared.lock().catalog.entries.is_empty() {
                             profiles::download(t.shared.clone(), None)
                         }
                     }))
                 }),
+            ).child(div().flex_1()).child(
+                quiet("paste", p)
+                    .aria_label("Paste an EQ")
+                    .h(px(26.))
+                    .pl(px(8.))
+                    .pr(px(10.))
+                    .gap(px(6.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(p.border)
+                    .child(icon("icons/clipboard.svg", p.sub, 13.))
+                    .child(words("Paste", 12., p.ink))
+                    .on_click(cx.listener(|t, _, window, cx| t.paste(window, cx))),
             ))
             .child(list)
+            .when(tab == GAMES, |el| {
+                el.child(
+                    h_flex()
+                        .flex_none()
+                        .h(px(52.))
+                        .px(px(SIDE))
+                        .justify_between()
+                        .border_t_1()
+                        .border_color(p.line)
+                        .child(words("Add a game", 12., p.sub))
+                        .child(self.dropdown("Add a game", "Choose a program", Menu::AddGame, 12., p, cx)),
+                )
+            })
+    }
+
+    // ------------------------------------------------------------ an EQ out of copied text
+
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+        if matches!(self.studio.tab, ONLINE | GAMES) {
+            self.studio.tab = 0;
+        }
+        self.scroll.set_offset(Default::default());
+        self.studio.pastes += 1;
+        match paste::read(&text) {
+            Some(Pasted::Eq(found)) => self.pasted(found, window, cx),
+            None => self.studio.paste = Some(Paste::Nothing("")),
+            Some(Pasted::Link(address)) => {
+                self.studio.paste = Some(Paste::Waiting);
+                let turn = self.studio.pastes;
+                cx.spawn_in(window, async move |this, cx| {
+                    let answer = cx.background_executor().spawn(async move { profiles::shared_from_sonar(&address) }).await;
+                    let _ = this.update_in(cx, |t, window, cx| {
+                        if t.studio.pastes != turn {
+                            return;
+                        }
+                        match answer {
+                            Ok(found) => t.pasted(found.into(), window, cx),
+                            Err(why) => t.studio.paste = Some(Paste::Nothing(why)),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    fn pasted(&mut self, found: Box<Found>, window: &mut Window, cx: &mut Context<Self>) {
+        let name = if found.eq.name.is_empty() { "Pasted EQ".to_string() } else { found.eq.name.clone() };
+        self.studio.paste_name.update(cx, |s, cx| s.set_value(name, window, cx));
+        self.studio.paste = Some(Paste::Found(found));
+    }
+
+    fn save_paste(&mut self, apply: bool, cx: &mut Context<Self>) {
+        let name = paste::name(&self.studio.paste_name.read(cx).value());
+        let Some(Paste::Found(found)) = self.studio.paste.take() else { return };
+        let i = self.studio.channel;
+        self.change(|c| {
+            let name = free_name(&c.studio, if name.is_empty() { "Pasted EQ" } else { &name });
+            let eq = Equalizer { name: name.clone(), ..found.eq };
+            c.studio.library.insert(name, eq.clone());
+            if apply {
+                let strip = c.studio.strip_mut(i);
+                (strip.eq, strip.bypass) = (eq, false);
+            }
+        });
+        if apply {
+            self.open(Page::Equalizer);
+        } else {
+            self.studio.tab = 3;
+        }
+    }
+
+    fn paste_card(&self, p: &Palette, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        let color = p.color(tone(self.studio.channel));
+        let close = |t: &mut Self| {
+            t.studio.paste = None;
+            t.studio.pastes += 1;
+        };
+        let title = |text: &'static str| words(text, 13., p.ink).font_semibold().flex_1().min_w_0();
+        let card = v_flex().flex_none().mx(px(8.)).mb(px(8.)).px(px(13.)).py(px(11.)).gap(px(10.)).rounded(px(9.)).border_1().border_color(p.border).bg(p.tile);
+        let shut = || picture("close-paste", "icons/x.svg", "Close", p.sub, p).on_click(Self::on(cx, close));
+        Some(match self.studio.paste.as_ref()? {
+            Paste::Waiting => card.child(h_flex().h(px(28.)).gap(px(9.)).child(Spinner::new()).child(title("Opening the Sonar link…")).child(shut())),
+            Paste::Nothing(why) => card.gap(px(4.)).child(h_flex().child(title(if why.is_empty() { "No EQ found in what you copied" } else { why })).child(shut())).when(
+                why.is_empty(),
+                |el| {
+                    el.child(words("Copy one of these, then click Paste again:", 12., p.sub)).children(
+                        ["a Sonar share link", "text from AutoEq or Equalizer APO", "ten numbers, such as 3 4 2 -1 -2 1 2 1 4 0"]
+                            .map(|t| words(t, 12., p.sub)),
+                    )
+                },
+            ),
+            Paste::Found(found) => card
+                .child(h_flex().gap(px(8.)).child(title(found.from)).child(words(found.note.clone(), 12., p.sub).flex_none()))
+                .child(div().h(px(84.)).rounded(px(7.)).overflow_hidden().bg(p.well).child(line(&found.eq, color, p).size_full()))
+                .child(
+                    h_flex()
+                        .gap(px(8.))
+                        .child(field(&self.studio.paste_name, "Name", false, p, window, cx).flex_1().min_w_0())
+                        .child(quiet("cancel-paste", p).h(px(26.)).px(px(9.)).child(words("Cancel", 12., p.sub)).on_click(Self::on(cx, close)))
+                        .child(small("save-paste", "Save", p).on_click(cx.listener(|t, _, _, cx| {
+                            t.save_paste(false, cx);
+                            cx.notify()
+                        })))
+                        .child(filled("use-paste", "Save and use", p.accent, p.on_accent, p).h(px(26.)).on_click(cx.listener(|t, _, _, cx| {
+                            t.save_paste(true, cx);
+                            cx.notify()
+                        }))),
+                ),
+        }
+        .into_any_element())
+    }
+
+    // ------------------------------------------------------------ games
+
+    /// Over the graph, while a game with a profile is played.
+    fn game_line(&self, f: &Frame, p: &Palette, cx: &Context<Self>) -> Option<AnyElement> {
+        let game = f.game.clone().filter(|g| f.config.games.contains_key(g))?;
+        let name = f.config.name_of(&game);
+        let plays = f.config.playing.as_ref().is_some_and(|p| p.game == game);
+        let changed = plays && f.config.game_changed();
+        let line = h_flex()
+            .flex_none()
+            .h(px(GAME))
+            .mb(px(4.))
+            .pl(px(10.))
+            .pr(px(6.))
+            .gap(px(10.))
+            .rounded(px(8.))
+            .bg(p.tile)
+            .child(portrait(f.icons.get(&game), &game, &name, 20., p))
+            .child(cut(if changed { format!("Keep this for {name}?") } else { format!("{name} is in front") }).text_size(px(12.5)).flex_1());
+        Some(
+            if changed {
+                let (undo, keep) = (game.clone(), game);
+                line.child(small("undo", "Undo", p).on_click(Self::on(cx, move |t| {
+                    t.change(|c| {
+                        if let Some(eq) = c.games.get(&undo) {
+                            c.studio.headset.eq = eq.clone()
+                        }
+                    })
+                })))
+                .child(filled("keep", "Keep", p.accent, p.on_accent, p).h(px(26.)).on_click(Self::on(cx, move |t| {
+                    t.change(|c| {
+                        let eq = c.studio.headset.eq.clone();
+                        c.set_game(&keep, Some(eq))
+                    })
+                })))
+            } else {
+                line.child(
+                    quiet("own-eq", p)
+                        .h(px(26.))
+                        .px(px(9.))
+                        .child(words(if plays { "Back to my own" } else { "Use its profile" }, 12., p.sub))
+                        .on_click(Self::on(cx, move |t| {
+                            let mut s = t.shared.lock();
+                            s.own_eq = plays.then(|| game.clone());
+                            s.follow_game();
+                        })),
+                )
+            }
+            .into_any_element(),
+        )
+    }
+
+    fn games_list(&self, list: Stateful<Div>, query: &str, f: &Frame, p: &Palette, cx: &Context<Self>) -> Stateful<Div> {
+        // (so that the programs are known by the time the menu opens)
+        self.shared.lock().list_programs = true;
+        let color = p.color(Tone::Out);
+        let mut games: Vec<_> = f.config.games.iter().map(|(key, eq)| (f.config.name_of(key), key, eq)).collect();
+        games.retain(|g| g.0.to_lowercase().contains(query));
+        games.sort_by_cached_key(|g| g.0.to_lowercase());
+        let over = p.hover;
+        list.children(games.into_iter().map(|(name, key, eq)| {
+            let now = f.game.as_ref() == Some(key);
+            let off = key.clone();
+            h_flex()
+                .flex_none()
+                .h(px(54.))
+                .px(px(8.))
+                .gap(px(12.))
+                .rounded(px(8.))
+                .hover(move |s| s.bg(over))
+                .child(portrait(f.icons.get(key), key, &name, 28., p))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(cut(name.clone()))
+                        .when(now, |el| el.child(words("in front now", 11., color))),
+                )
+                .child(spark(eq, color, p))
+                .child(
+                    div().flex().flex_none().w(px(116.)).child(
+                        self.dropdown(&format!("Profile of {name}"), eq.name.clone(), Menu::Game(key.clone()), 12., p, cx).w_full().justify_between(),
+                    ),
+                )
+                .child(
+                    picture(SharedString::from(format!("remove-{key}")), "icons/x.svg", format!("Remove {name}"), p.sub, p)
+                        .on_click(Self::on(cx, move |t| t.change(|c| c.set_game(&off, None)))),
+                )
+        }))
+        .child(
+            v_flex()
+                .px(px(8.))
+                .pt(px(12.))
+                .child(words("A game's profile plays while the game is in front.", 12., p.sub))
+                .child(words("Your own comes back afterwards.", 12., p.sub)),
+        )
+    }
+
+    /// The profiles, to choose one for a game.
+    pub(super) fn game_menu(&self, key: &AppKey, f: &Frame, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let now = f.config.games.get(key);
+        let all = profiles::builtins().into_iter().chain(f.config.studio.library.values().cloned());
+        let rows = all.enumerate().map(|(j, eq)| {
+            let (on, key, name) = (now == Some(&eq), key.clone(), eq.name.clone());
+            self.item(j, on, p, cx, move |t, _, _| t.change(|c| c.set_game(&key, Some(eq.clone())))).child(cut(name).flex_1()).when(on, |el| el.pr(px(28.)))
+        });
+        v_flex().id("choices").max_h(px(270.)).overflow_y_scroll().children(rows).into_any_element()
+    }
+
+    /// The programs that could be a game: those with a window, then those of the Game group that were seen before.
+    pub(super) fn add_game_menu(&self, f: &Frame, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let c = &f.config;
+        let mut all: Vec<_> = f.open_programs.iter().filter(|a| !c.games.contains_key(&a.0)).cloned().collect();
+        let mut before: Vec<_> = c
+            .programs
+            .iter()
+            .filter(|(key, _)| c.category_of(key) == Category::Game && !c.games.contains_key(*key) && !all.iter().any(|a| a.0 == **key))
+            .map(|(key, program)| (key.clone(), program.clone()))
+            .collect();
+        before.sort_by_cached_key(|a| c.name_of(&a.0).to_lowercase());
+        all.append(&mut before);
+        let empty = all.is_empty();
+        v_flex()
+            .child(v_flex().id("choices").max_h(px(270.)).overflow_y_scroll().children(all.into_iter().enumerate().map(|(j, (key, program))| {
+                let name = if program.name.is_empty() { c.name_of(&key) } else { program.name.clone() };
+                let face = portrait(f.icons.get(&key), &key, &name, 17., p);
+                self.item(j, false, p, cx, move |t, _, _| {
+                    t.change(|c| {
+                        // (it starts with the EQ there is, so nothing changes until another is chosen)
+                        let own = c.playing.as_ref().map_or(&c.studio.headset.eq, |p| &p.own).clone();
+                        if !program.name.is_empty() {
+                            c.programs.insert(key.clone(), program.clone());
+                        }
+                        c.set_game(&key, Some(own));
+                    })
+                })
+                .child(face)
+                .child(cut(name).flex_1())
+            })))
+            .child(
+                words(if empty { "Start the game first, then it is listed here." } else { "Not listed? Start the game first." }, 11.5, p.sub)
+                    .px(px(8.))
+                    .py(px(6.)),
+            )
+            .into_any_element()
     }
 
     /// Whether `eq` is what channel `i` plays now.

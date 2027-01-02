@@ -239,7 +239,7 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
             r.save(shared)
         }
         let mut apps: Vec<LiveApp> = live.into_values().collect();
-        apps.sort_by_cached_key(|a| crate::model::display_name(&a.key).to_lowercase());
+        apps.sort_by_cached_key(|a| config.name_of(&a.key).to_lowercase());
         {
             let mut s = shared.lock();
             s.apps = apps;
@@ -370,7 +370,7 @@ unsafe fn take_string(p: PWSTR) -> String {
 }
 
 /// The path of a process's program, or as Windows itself writes it (`native`): with the disk's device and not its letter.
-fn program(pid: u32, native: bool) -> Option<String> {
+pub(crate) fn program(pid: u32, native: bool) -> Option<String> {
     if pid == 0 {
         return None;
     }
@@ -385,7 +385,7 @@ fn program(pid: u32, native: bool) -> Option<String> {
 }
 
 /// The file name at the end of a program's path, lower case (`discord.exe`).
-fn file_name(path: &str) -> AppKey {
+pub(crate) fn file_name(path: &str) -> AppKey {
     path.rsplit(['\\', '/']).next().unwrap_or_default().to_lowercase()
 }
 

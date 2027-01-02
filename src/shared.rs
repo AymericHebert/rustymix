@@ -1,5 +1,6 @@
 //! What the audio engine, the headset reader and the window share, behind one lock. Each side holds it only to copy in or out.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
@@ -7,7 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use crate::model::{AppKey, Balance, Category, Config, display_name, is_sonar};
+use crate::games::Program;
+use crate::model::{AppKey, Balance, Category, Config, is_sonar};
 
 /// An app that has sound open right now, as the window shows it.
 #[derive(Clone, Debug, Default)]
@@ -64,12 +66,12 @@ impl AppFilter {
                 Self::Category(c) => cfg.category_of(key) == c,
             };
             if matches && (query.is_empty() || key.to_lowercase().contains(&query)
-                || display_name(key).to_lowercase().contains(&query))
+                || cfg.name_of(key).to_lowercase().contains(&query))
             {
                 rows.push((key.clone(), active));
             }
         }
-        rows.sort_by_cached_key(|(key, active)| (!active, display_name(key).to_lowercase()));
+        rows.sort_by_cached_key(|(key, active)| (!active, cfg.name_of(key).to_lowercase()));
         rows
     }
 }
@@ -130,6 +132,16 @@ pub struct State {
     pub dirty: bool,
     pub apps: Vec<LiveApp>,
     pub headset: Option<Headset>,
+    /// The game being played that has a profile, and the one the user wants their own EQ for until it is closed.
+    pub game: Option<AppKey>,
+    pub own_eq: Option<AppKey>,
+    /// The pictures of programs, large and small.
+    pub icons: Arc<HashMap<AppKey, Icons>>,
+    /// The Games list is shown and wants to know the programs that have a window, and those.
+    pub list_programs: bool,
+    pub open_programs: Vec<(AppKey, Program)>,
+    /// SteelSeries Sonar runs as well.
+    pub sonar: bool,
     /// Why the engine is not working, if it is not.
     pub engine_error: Option<String>,
     /// Asks the engine to give every app back the volume it had before and stop.
@@ -140,7 +152,34 @@ pub struct State {
     pub uninstalled: bool,
 }
 
+/// A program's picture, twice as large as it is shown in a list and in a button.
+pub type Icons = [Arc<gpui_kit::RenderImage>; 2];
+pub const ICONS: [u32; 2] = [56, 34];
+
 impl State {
+    /// Asks the engine to give everything back and stop. The output's own EQ has to be there again before that is heard and saved.
+    pub fn stop(&mut self) {
+        self.dirty |= self.config.playing.is_some();
+        self.config.play(None);
+        self.restore_and_stop = true;
+    }
+
+    /// The game whose profile is to play.
+    pub fn plays(&self) -> Option<AppKey> {
+        self.game.clone().filter(|g| self.own_eq.as_ref() != Some(g))
+    }
+
+    /// Puts that profile in place, or the output's own EQ back. Gives whether anything changed.
+    pub fn follow_game(&mut self) -> bool {
+        let plays = self.plays().filter(|g| self.config.games.contains_key(g));
+        if self.restore_and_stop || self.config.playing.as_ref().map(|p| &p.game) == plays.as_ref() {
+            return false;
+        }
+        self.config.play(plays.as_deref());
+        self.dirty = true;
+        true
+    }
+
     /// How the wheel (or, without one, the on-screen slider) sets Game and Chat right now.
     pub fn balance(&self) -> Balance {
         if self.config.use_wheel

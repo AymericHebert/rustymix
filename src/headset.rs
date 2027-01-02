@@ -1,17 +1,18 @@
-//! Reads the SteelSeries Arctis 7+ ChatMix wheel (and its battery) from the wireless dongle.
+//! Reads the ChatMix wheel (and the battery) of a SteelSeries Arctis 7+ or Nova 7 from its wireless dongle.
 //!
-//! The Arctis 7+ does not mix Game and Chat itself: the wheel only reports where it is, and the mixing is left to software (that is
+//! These headsets do not mix Game and Chat themselves: the wheel only reports where it is, and the mixing is left to software (that is
 //! why SteelSeries needs Sonar for it). The dongle answers a status request, `00 b0`, with
 //!
 //! | byte | meaning                                        |
 //! |------|------------------------------------------------|
 //! | 1    | 0x01: the headset is off (the dongle answers)  |
-//! | 2    | battery, 0..=4                                 |
+//! | 2    | battery, 0..=4 or in percent (see `arctis.rs`) |
 //! | 3    | 0x01: charging                                 |
 //! | 4    | Game level the wheel allows, 0..=100           |
 //! | 5    | Chat level the wheel allows, 0..=100           |
 //!
-//! (the protocol as HeadsetControl documents it in `steelseries_arctis_7_plus.hpp`; no code is taken from it, it is GPL-3.0). The
+//! (the protocol as HeadsetControl documents it in `steelseries_arctis_7_plus.hpp`; no code is taken from it, it is GPL-3.0. That
+//! the Nova 7 answers the same is from BaseDeck, and was not tried on one). The
 //! request only reads: nothing is written to the headset's
 //! memory, so asking ten times a second is harmless. SteelSeries GG may run at the same time.
 
@@ -19,13 +20,10 @@ use std::time::Duration;
 
 use hidapi::{HidApi, HidDevice};
 
+use crate::arctis::{MODELS, Model};
 use crate::shared::Shared;
 
 const STEELSERIES: u16 = 0x1038;
-
-/// The Arctis 7+ family and the names they are shown by.
-const MODELS: [(u16, &str); 4] =
-    [(0x220e, "Arctis 7+"), (0x2212, "Arctis 7P+"), (0x2216, "Arctis 7X+"), (0x2236, "Arctis 7+ Destiny")];
 
 /// The dongle's control interface.
 const USAGE_PAGE: u16 = 0xffc0;
@@ -56,9 +54,10 @@ fn run(shared: &Shared) {
         }
         if shared.lock().config.use_wheel {
             let _ = api.refresh_devices();
-            if let Some((device, name)) = open(&api) {
+            if let Some((device, model)) = open(&api) {
+                let name = model.name;
                 log::info!("{name} found");
-                follow(&device, name, shared);
+                follow(&device, model, shared);
                 log::info!("{name} gone");
                 shared.lock().headset = None;
             }
@@ -67,11 +66,11 @@ fn run(shared: &Shared) {
     }
 }
 
-fn open(api: &HidApi) -> Option<(HidDevice, &'static str)> {
+fn open(api: &HidApi) -> Option<(HidDevice, &'static Model)> {
     let mut found: Vec<_> = api
         .device_list()
         .filter(|d| d.vendor_id() == STEELSERIES)
-        .filter_map(|d| MODELS.iter().find(|(pid, _)| *pid == d.product_id()).map(|(_, name)| (d, *name)))
+        .filter_map(|d| MODELS.iter().find(|m| m.id == d.product_id()).map(|m| (d, m)))
         .collect();
     // the control interface first: by its usage where Windows gives it, else by its number
     found.sort_by_key(|(d, _)| {
@@ -83,17 +82,17 @@ fn open(api: &HidApi) -> Option<(HidDevice, &'static str)> {
             2
         }
     });
-    found.into_iter().find_map(|(d, name)| {
+    found.into_iter().find_map(|(d, model)| {
         let usable = (d.usage_page() == USAGE_PAGE && d.usage() == USAGE) || d.interface_number() == INTERFACE;
         if !usable {
             return None;
         }
-        d.open_device(api).ok().map(|dev| (dev, name))
+        d.open_device(api).ok().map(|dev| (dev, model))
     })
 }
 
 /// Asks for the status ten times a second until the dongle stops answering (unplugged) or the wheel is turned off in settings.
-fn follow(device: &HidDevice, name: &str, shared: &Shared) {
+fn follow(device: &HidDevice, model: &Model, shared: &Shared) {
     let mut buf = [0u8; 64];
     let mut misses = 0;
     loop {
@@ -110,7 +109,7 @@ fn follow(device: &HidDevice, name: &str, shared: &Shared) {
         match answer {
             Ok(n) if n >= 6 => {
                 misses = 0;
-                if let Some(h) = crate::arctis::parse(name, &buf[..n]) {
+                if let Some(h) = crate::arctis::parse(model, &buf[..n]) {
                     let mut s = shared.lock();
                     if s.headset.as_ref().is_none_or(|old| (old.game, old.chat, old.battery, old.charging) != (h.game, h.chat, h.battery, h.charging)) {
                         log::debug!("wheel: game {} chat {}", h.game, h.chat);
@@ -120,7 +119,7 @@ fn follow(device: &HidDevice, name: &str, shared: &Shared) {
             }
             Ok(_) => misses += 1,
             Err(e) => {
-                log::warn!("{name}: {e}");
+                log::warn!("{}: {e}", model.name);
                 return;
             }
         }

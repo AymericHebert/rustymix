@@ -482,6 +482,19 @@ pub(super) fn field(state: &Entity<InputState>, name: &'static str, search: bool
         .child(Input::new(state).aria_label(name).appearance(false).cleanable(search).text_size(px(12.)).px(px(7.)).h(px(26.)).flex_1())
 }
 
+/// An app's own icon, or the first letter of its name while there is none.
+pub(super) fn portrait(icons: Option<&crate::shared::Icons>, key: &str, name: &str, size: f32, p: &Palette) -> AnyElement {
+    if let Some([large, little]) = icons {
+        return img(if size > 20. { large.clone() } else { little.clone() }).flex_none().size(px(size)).into_any_element();
+    }
+    let tile = div().flex().flex_none().items_center().justify_center().size(px(size)).rounded(px(size * 0.22)).bg(p.track);
+    if key == crate::model::SYSTEM_SOUNDS {
+        return tile.child(icon("icons/volume-2.svg", p.ink, size * 0.6)).into_any_element();
+    }
+    let letter = name.chars().next().map(String::from).unwrap_or_default();
+    tile.child(words(letter, size * 0.5, p.ink).font_semibold()).into_any_element()
+}
+
 /// Where a list has nothing to show.
 pub(super) fn nothing(text: impl Into<SharedString>, p: &Palette) -> Div {
     div().py(px(44.)).flex().justify_center().text_center().child(words(text, 12., p.sub))

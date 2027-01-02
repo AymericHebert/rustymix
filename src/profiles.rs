@@ -1,4 +1,6 @@
-//! Only data from AutoEq's results tree is accepted. No remote code or third-party URLs.
+//! Only data from AutoEq's results tree is accepted, and what people share from Sonar, from SteelSeries' own server. No remote
+//! code or other URLs.
+use crate::paste;
 use crate::shared::Shared;
 use crate::studio::{Band, Equalizer, Filter};
 use std::io::Read;
@@ -81,24 +83,60 @@ fn parse(name: String, text: &str) -> Option<Equalizer> {
     }
     (count > 0).then_some(eq)
 }
-fn fetch(path: &str, limit: u64) -> Result<String, String> {
+/// The text at `address`. Another place it names instead is only gone to if `follow` allows that.
+fn get(address: &str, limit: u64, follow: fn(&str) -> bool) -> Result<String, Trouble> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|e| e.to_string())?;
-    let response = client
-        .get(format!("{ROOT}{path}"))
-        .send()
-        .and_then(|r| r.error_for_status())
-        .map_err(|_| "AutoEq request failed. Check your connection and retry.")?;
-    let mut text = String::new();
-    response.take(limit + 1).read_to_string(&mut text).map_err(|_| "Invalid AutoEq data")?;
-    if text.len() as u64 > limit {
-        return Err("AutoEq response too large".into());
+        .map_err(|_| Trouble::Connection)?;
+    let mut address = reqwest::Url::parse(address).map_err(|_| Trouble::Data)?;
+    for _ in 0..3 {
+        let response = client.get(address.clone()).send().map_err(|_| Trouble::Connection)?;
+        if response.status().is_redirection() {
+            let to = response.headers().get("location").and_then(|l| address.join(l.to_str().ok()?).ok());
+            address = to.filter(|to| follow(to.as_str())).ok_or(Trouble::Gone)?;
+            continue;
+        }
+        if response.status().is_client_error() {
+            return Err(Trouble::Gone);
+        }
+        let response = response.error_for_status().map_err(|_| Trouble::Connection)?;
+        let mut text = String::new();
+        response.take(limit + 1).read_to_string(&mut text).map_err(|_| Trouble::Data)?;
+        return if text.len() as u64 > limit { Err(Trouble::Data) } else { Ok(text) };
     }
-    Ok(text)
+    Err(Trouble::Gone)
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Trouble {
+    Connection,
+    Gone,
+    Data,
+}
+
+fn fetch(path: &str, limit: u64) -> Result<String, String> {
+    get(&format!("{ROOT}{path}"), limit, |_| false).map_err(|e| match e {
+        Trouble::Data => "Invalid AutoEq data".into(),
+        _ => "AutoEq request failed. Check your connection and retry.".into(),
+    })
+}
+
+/// What a Sonar link leads to (see [`paste::read`]). It waits for the answer.
+pub fn shared_from_sonar(address: &str) -> Result<paste::Found, &'static str> {
+    if !paste::allowed(address) {
+        return Err("This link does not lead to SteelSeries");
+    }
+    let text = get(address, 1 << 20, paste::allowed).map_err(|e| match e {
+        Trouble::Connection => "SteelSeries does not answer. Check your connection and try again",
+        Trouble::Gone => "This EQ is no longer shared",
+        Trouble::Data => "There is no EQ behind this link",
+    })?;
+    let found = paste::sonar(&text).ok_or("There is no EQ behind this link")?;
+    Ok(paste::Found { from: "From a Sonar link", ..found })
+}
+
 pub fn download(shared: Shared, entry: Option<Entry>) {
     {
         let mut s = shared.lock();
