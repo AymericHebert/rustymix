@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use crate::games::Program;
 use crate::model::{AppKey, Balance, Category, Config, is_sonar};
+use crate::studio::MIC;
 
 /// An app that has sound open right now, as the window shows it.
 #[derive(Clone, Debug, Default)]
@@ -108,9 +109,47 @@ pub enum MicChange {
     Mute(bool),
 }
 
+/// What the microphone does just now, whoever sets its level: Windows, or RustyMix where it carries the sound itself.
+pub struct Mic {
+    /// The device, if Windows' own level counts.
+    pub device: Option<String>,
+    pub volume: f32,
+    pub muted: bool,
+    pub peak: f32,
+}
+
+impl Mic {
+    pub fn of_device((id, volume, muted, peak): &(String, f32, bool, f32)) -> Self {
+        Mic { device: Some(id.clone()), volume: *volume, muted: *muted, peak: *peak }
+    }
+
+    pub fn now(config: &Config, engine: &Health, hardware: Option<&(String, f32, bool, f32)>, peak: f32, monitor: bool) -> Self {
+        let (voice, mic) = (&config.studio.voice, &config.studio.strips[MIC]);
+        // Where RustyMix sends the microphone on by itself, that is the level that counts.
+        let direct = *engine != Health::Absent || mic.output.is_empty() && !monitor;
+        match hardware.filter(|h| direct && h.0 == mic.source) {
+            Some(h) => Self::of_device(h),
+            None => Mic { device: None, volume: voice.volume, muted: voice.muted, peak },
+        }
+    }
+
+    /// For the meter.
+    pub fn sound(&self) -> f32 {
+        self.volume * self.peak.sqrt().min(1.)
+    }
+}
+
+/// How loud a group is, for its meter: its loudest app, after that one's own volume.
+pub fn group_sound(config: &Config, apps: &[LiveApp], c: Category, balance: Balance) -> f32 {
+    let here = apps.iter().filter(|a| config.category_of(&a.key) == c && !config.hidden_apps.contains(&a.key));
+    // (it moves within what the fader lets through)
+    config.category_level(c, balance) * here.map(|a| a.peak * config.app_volume(&a.key)).fold(0., f32::max).sqrt()
+}
+
 #[derive(Default)]
 pub struct State {
-    pub mic_request: Option<(String, MicChange)>,
+    /// What Windows' own level of a microphone is to become, see `ask_mic`.
+    pub mic_request: Vec<(String, MicChange)>,
     pub hardware: Option<(String, f32, bool, f32)>,
     pub devices: Vec<crate::studio::Device>,
     /// The engine on the chosen headset and on the chosen microphone.
@@ -132,6 +171,8 @@ pub struct State {
     pub dirty: bool,
     pub apps: Vec<LiveApp>,
     pub headset: Option<Headset>,
+    /// Where the wheel stood when the ChatMix was put back to the middle. It counts again as soon as it is turned.
+    pub wheel_ignored_at: Option<(u8, u8)>,
     /// The game being played that has a profile, and the one the user wants their own EQ for until it is closed.
     pub game: Option<AppKey>,
     pub own_eq: Option<AppKey>,
@@ -180,13 +221,60 @@ impl State {
         true
     }
 
+    /// Changes the config and marks it for saving.
+    pub fn change(&mut self, f: impl FnOnce(&mut Config)) {
+        let before = self.config.clone();
+        f(&mut self.config);
+        self.dirty |= self.config != before;
+    }
+
+    /// Asks the audio thread for a level or a mute of the microphone. Only the last of each counts.
+    pub fn ask_mic(&mut self, id: String, change: MicChange) {
+        self.mic_request.retain(|(_, c)| std::mem::discriminant(c) != std::mem::discriminant(&change));
+        self.mic_request.push((id, change));
+    }
+
+    pub fn mic(&self) -> Mic {
+        Mic::now(&self.config, &self.engine[1], self.hardware.as_ref(), self.mic_peak, self.monitor)
+    }
+
+    /// For the meters: Game, Chat, Media, Aux, the microphone, and everything that plays.
+    pub fn levels(&self) -> [f32; 6] {
+        let balance = self.balance();
+        let [game, chat, media, aux] = Category::ALL.map(|c| group_sound(&self.config, &self.apps, c, balance));
+        [game, chat, media, aux, self.mic().sound(), game.max(chat).max(media).max(aux)]
+    }
+
+    /// Takes in what the headset says, or that it is gone.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn hear_headset(&mut self, headset: Option<Headset>) {
+        if headset.as_ref().map(|h| (h.game, h.chat)) != self.wheel_ignored_at {
+            self.wheel_ignored_at = None;
+        }
+        self.headset = headset;
+    }
+
+    /// Game and Chat both full again. A wheel that is somewhere else is ignored until it is turned.
+    pub fn center_chatmix(&mut self) {
+        if self.wheel_decides() {
+            self.wheel_ignored_at = self.headset.as_ref().map(|h| (h.game, h.chat));
+        } else {
+            self.change(|c| c.turn_chatmix(0.));
+        }
+    }
+
+    /// The wheel sets the balance, not the slider on the screen.
+    pub fn wheel_decides(&self) -> bool {
+        self.config.use_wheel && self.headset.is_some()
+    }
+
     /// How the wheel (or, without one, the on-screen slider) sets Game and Chat right now.
     pub fn balance(&self) -> Balance {
         if self.config.use_wheel
             && let Some(h) = &self.headset
             && let Some(b) = Balance::from_headset(h.game, h.chat)
         {
-            return b;
+            return if self.wheel_ignored_at == Some((h.game, h.chat)) { Balance::NEUTRAL } else { b };
         }
         Balance::from_position(self.config.manual_chatmix)
     }
@@ -329,5 +417,30 @@ mod tests {
         assert_eq!(s.lock().balance(), Balance { game: 1.0, chat: 0.4 });
         s.lock().config.use_wheel = false;
         assert_eq!(s.lock().balance().game, 0.0);
+    }
+
+    #[test]
+    fn back_to_the_middle_counts_until_the_wheel_is_turned() {
+        let s = Shared::new(Config { manual_chatmix: 1.0, ..Config::default() });
+        let mut s = s.lock();
+        s.center_chatmix();
+        assert_eq!((s.balance(), s.dirty), (Balance::NEUTRAL, true));
+
+        let at = |game, battery| Some(Headset { name: "x".into(), game, chat: 100, battery: Some(battery), charging: false });
+        s.config.manual_chatmix = 0.5;
+        s.config.use_wheel = true;
+        s.hear_headset(at(40, 75));
+        s.center_chatmix();
+        assert_eq!((s.balance(), s.config.manual_chatmix), (Balance::NEUTRAL, 0.5));
+        s.hear_headset(at(40, 50));
+        assert_eq!(s.balance(), Balance::NEUTRAL, "only the battery changed");
+        s.hear_headset(at(50, 50));
+        assert_eq!(s.balance().game, 0.5);
+        s.hear_headset(at(40, 50));
+        assert_eq!(s.balance().game, 0.4, "the wheel counts again, also where it was");
+        s.center_chatmix();
+        s.hear_headset(None);
+        s.hear_headset(at(40, 50));
+        assert_eq!(s.balance().game, 0.4);
     }
 }

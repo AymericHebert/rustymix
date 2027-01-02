@@ -155,6 +155,8 @@ pub struct Config {
     pub programs: BTreeMap<AppKey, crate::games::Program>,
     /// The user does not want to be told that Sonar runs too.
     pub sonar_is_fine: bool,
+    /// rustydeck may show the Mixer on an iPad and change it there (see `link`).
+    pub rustydeck: bool,
 }
 
 impl Default for Config {
@@ -185,6 +187,7 @@ impl Default for Config {
             playing: None,
             programs: BTreeMap::new(),
             sonar_is_fine: false,
+            rustydeck: true,
         }
     }
 }
@@ -260,6 +263,18 @@ impl Config {
 
     pub fn channel_mut(&mut self, c: Category) -> &mut Channel {
         &mut self.channels[c.index()]
+    }
+
+    /// The on-screen ChatMix. It snaps to the middle, where Game and Chat are both full.
+    pub fn turn_chatmix(&mut self, position: f32) {
+        self.manual_chatmix = if position.abs() < 0.04 { 0. } else { position.clamp(-1., 1.) };
+    }
+
+    /// Puts an app in a group.
+    pub fn put_in(&mut self, app: AppKey, c: Category) {
+        if self.category_of(&app) != c {
+            self.assign.insert(app, c);
+        }
     }
 
     /// Whether the wheel's Game side applies to `c`.
@@ -345,7 +360,6 @@ pub struct Balance {
 }
 
 impl Balance {
-    #[cfg(test)]
     pub const NEUTRAL: Balance = Balance { game: 1.0, chat: 1.0 };
 
     /// What the Arctis 7+ reports: Game and Chat each 0..=100 (both 100 in the middle, the side the wheel is turned away from going
@@ -555,7 +569,7 @@ mod tests {
         let c: Config = serde_json::from_str(r#"{"unassigned":"Media","close_to_tray":false,"start_hidden":false}"#).unwrap();
         assert_eq!(c.unassigned, Category::Media);
         assert_eq!(c.category_of("discord.exe"), Category::Chat);
-        assert!(c.hyperglass_enabled);
+        assert!(c.hyperglass_enabled && c.rustydeck);
         // from the time before it was left out for a while
         let c: Config = serde_json::from_str(r#"{"hyperglass_enabled":false}"#).unwrap();
         assert!(!c.hyperglass_enabled);

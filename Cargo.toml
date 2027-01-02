@@ -3,7 +3,7 @@ members = ["sound", "engine"]
 
 [package]
 name = "rustymix"
-version = "0.6.0"
+version = "0.7.1"
 edition = "2024"
 license = "MIT"
 description = "A Windows audio mixer for rustyfiles with per-app volume controls and optional SteelSeries ChatMix support"
@@ -46,6 +46,9 @@ windows = { version = "0.62", features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
     "Win32_System_Registry",
     "Win32_Security_Authorization",

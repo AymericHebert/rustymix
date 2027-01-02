@@ -18,6 +18,7 @@ mod games;
 mod hold;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod icon;
+mod link;
 mod look;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod model;
@@ -127,6 +128,7 @@ fn main() {
         headset::spawn(shared.clone());
         programs::spawn(shared.clone());
     }
+    link::spawn(shared.clone());
 
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
@@ -508,12 +510,13 @@ mod demo {
                     }
                     s.game = Some("cs2.exe".to_string()).filter(|k| game && s.config.games.contains_key(k));
                     s.follow_game();
-                    let change = s.mic_request.take();
+                    let changes = std::mem::take(&mut s.mic_request);
                     if let Some(mic) = &mut s.hardware {
-                        match change {
-                            Some((_, MicChange::Level(v))) => mic.1 = v,
-                            Some((_, MicChange::Mute(on))) => mic.2 = on,
-                            None => {}
+                        for (_, change) in changes {
+                            match change {
+                                MicChange::Level(v) => mic.1 = v,
+                                MicChange::Mute(on) => mic.2 = on,
+                            }
                         }
                         mic.3 = if mic.2 { 0. } else { (0.3 * (t * 2.3).sin() * (t * 7.1).sin()).abs() };
                     }

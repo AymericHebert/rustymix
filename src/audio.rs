@@ -128,14 +128,14 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
         if endpoints.iter().any(|d| d.input && &d.id == input) {
             // With a software send the strip uses the DSP meter, not the hardware meter.
             let meter = studio.strips[MIC].output.is_empty();
-            if (meter || rescan || shared.lock().mic_request.is_some()) && hardware(&devices, shared, input, meter).is_err()
+            if (meter || rescan || !shared.lock().mic_request.is_empty()) && hardware(&devices, shared, input, meter).is_err()
             {
                 shared.lock().hardware = None
             }
         } else {
             let mut s = shared.lock();
             s.hardware = None;
-            s.mic_request = None;
+            s.mic_request.clear();
         }
         let mut voice = studio.voice.clone();
         let mut mic_strip = studio.strips[MIC].clone();
@@ -482,7 +482,7 @@ fn enumerate(devices: &IMMDeviceEnumerator) -> windows::core::Result<Vec<Device>
 // In particular, loading a saved configuration must never unmute a microphone.
 fn hardware(devices: &IMMDeviceEnumerator, shared: &Shared, id: &str, meter: bool) -> windows::core::Result<()> {
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-    let command = shared.lock().mic_request.take();
+    let commands = std::mem::take(&mut shared.lock().mic_request);
     if id.is_empty() {
         shared.lock().hardware = None;
         return Ok(());
@@ -490,9 +490,7 @@ fn hardware(devices: &IMMDeviceEnumerator, shared: &Shared, id: &str, meter: boo
     unsafe {
         let device = devices.GetDevice(&windows::core::HSTRING::from(id))?;
         let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
-        if let Some((requested, change)) = command
-            && requested == id
-        {
+        for (_, change) in commands.into_iter().filter(|c| c.0 == id) {
             match change {
                 crate::shared::MicChange::Level(v) => volume.SetMasterVolumeLevelScalar(v.clamp(0., 1.), &OUR_CONTEXT)?,
                 crate::shared::MicChange::Mute(m) => volume.SetMute(m, &OUR_CONTEXT)?,

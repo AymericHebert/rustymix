@@ -59,7 +59,7 @@ fn run(shared: &Shared) {
                 log::info!("{name} found");
                 follow(&device, model, shared);
                 log::info!("{name} gone");
-                shared.lock().headset = None;
+                shared.lock().hear_headset(None);
             }
         }
         std::thread::sleep(LOOK_AGAIN);
@@ -114,7 +114,7 @@ fn follow(device: &HidDevice, model: &Model, shared: &Shared) {
                     if s.headset.as_ref().is_none_or(|old| (old.game, old.chat, old.battery, old.charging) != (h.game, h.chat, h.battery, h.charging)) {
                         log::debug!("wheel: game {} chat {}", h.game, h.chat);
                     }
-                    s.headset = Some(h);
+                    s.hear_headset(Some(h));
                 }
             }
             Ok(_) => misses += 1,

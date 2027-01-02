@@ -216,8 +216,7 @@ impl MixerWindow {
         }
         subscriptions.push(cx.subscribe(&wheel, |this, _, e: &SliderEvent, cx| {
             let v = slider_value(e) / 100.;
-            // (it snaps to the middle, where Game and Chat are both full)
-            this.change(|cfg| cfg.manual_chatmix = if v.abs() < 0.04 { 0. } else { v });
+            this.change(|cfg| cfg.turn_chatmix(v));
             cx.notify();
         }));
         subscriptions.push(cx.subscribe_in(&new_rule, window, |this, state, e: &InputEvent, window, cx| {
@@ -308,12 +307,7 @@ impl MixerWindow {
 
     /// Changes the config and marks it for saving.
     fn change(&self, f: impl FnOnce(&mut Config)) {
-        let mut s = self.shared.lock();
-        let before = s.config.clone();
-        f(&mut s.config);
-        if s.config != before {
-            s.dirty = true;
-        }
+        self.shared.lock().change(f);
     }
 
     // ------------------------------------------------------------ the look
@@ -445,6 +439,12 @@ impl MixerWindow {
             (s.config.clone(), s.apps.clone(), s.config.use_wheel && s.headset.is_some(), s.mic_peak, s.hardware.clone())
         };
         self.studio.sync(&config, peak, hardware, window, cx);
+        for (state, channel) in self.categories.iter().zip(&config.channels) {
+            let v = channel.volume * 100.;
+            if (slider_now(state, cx) - v).abs() > 0.5 {
+                state.update(cx, |s, cx| s.set_value(v, window, cx));
+            }
+        }
         for app in &apps {
             let v = config.app_volume(&app.key) * 100.;
             let state = self.app_slider(&app.key, v, cx);
@@ -792,12 +792,10 @@ impl MixerWindow {
         columns.push(self.mic_column(high, f, p, cx));
         let studio = &f.config.studio;
         // the loudest thing that plays, as the master volume lets it through
-        let sound = f.apps.iter()
-            .filter(|a| !f.config.hidden_apps.contains(&a.key))
-            .map(|a| f.config.category_level(f.config.category_of(&a.key), f.balance) * (a.peak * f.config.app_volume(&a.key)).sqrt())
-            .fold(0., f32::max);
+        let sound = Category::ALL.map(|c| crate::shared::group_sound(&f.config, &f.apps, c, f.balance)).into_iter().fold(0., f32::max);
         // the wheel turns it: drawn, not a control
         let turned = f.config.use_wheel && f.headset.is_some();
+        let middle = f.balance == Balance::NEUTRAL;
         let balance = balance_look(f.balance.position(), p);
         v_flex()
             .size_full()
@@ -831,7 +829,16 @@ impl MixerWindow {
                         pull_row(&self.wheel, "ChatMix balance", balance, p)
                     })
                     .child(words("Chat", 12., p.sub))
-                    .child(div().flex_none().mx(px(4.)).w(px(1.)).h(px(18.)).bg(p.line))
+                    // (always there, so that the slider never changes its length)
+                    .child(
+                        picture("center-chatmix", "icons/rotate-ccw.svg", "ChatMix back to the middle", if middle { p.track } else { p.sub }, p)
+                            .ml(px(-6.))
+                            .on_click(cx.listener(|t, _, _, cx| {
+                                t.shared.lock().center_chatmix();
+                                cx.notify()
+                            })),
+                    )
+                    .child(div().flex_none().mr(px(4.)).w(px(1.)).h(px(18.)).bg(p.line))
                     .child(mute("mute-master", "everything", studio.muted, p).on_click(cx.listener(|t, _, _, cx| {
                         t.change(|c| c.studio.muted = !c.studio.muted);
                         cx.notify()
@@ -926,9 +933,7 @@ impl MixerWindow {
     fn group_column(&mut self, c: Category, high: f32, f: &Frame, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let i = c.index();
         let ch = f.config.channel(c);
-        // The loudest app here, after its own volume: it moves within what the fader lets through.
-        let sound = group(&f.config, &f.apps, c).iter().map(|a| a.peak * f.config.app_volume(&a.key)).fold(0., f32::max);
-        let live = f.config.category_level(c, f.balance) * sound.sqrt();
+        let live = crate::shared::group_sound(&f.config, &f.apps, c, f.balance);
         let color = p.color(Tone::Group(c));
         let mute = mute(("mute", i), c.name(), ch.muted, p).on_click(cx.listener(move |this, _, _, cx| {
             this.change(|cfg| {
@@ -943,11 +948,7 @@ impl MixerWindow {
         self.column(i, c.name(), &self.categories[i], level, !f.status[i].is_empty(), mute, high, p, cx)
             .drag_over::<DraggedApp>(move |s, _, _, _| s.bg(tile).shadow(here.clone()))
             .on_drop(cx.listener(move |this, d: &DraggedApp, _, cx| {
-                this.change(|cfg| {
-                    if cfg.category_of(&d.key) != c {
-                        cfg.assign.insert(d.key.clone(), c);
-                    }
-                });
+                this.change(|cfg| cfg.put_in(d.key.clone(), c));
                 this.column = i;
                 this.lit[i] = Some(d.key.clone());
                 cx.notify();
@@ -1289,6 +1290,12 @@ impl MixerWindow {
                 "RustyMix waits by the clock until you click it.",
                 none(),
                 false,
+            ))
+            .child(row(
+                switch("rustydeck", "Let rustydeck control RustyMix", c.rustydeck, |c, on| c.rustydeck = on),
+                "For the Mixer on an iPad. Only the rustydeck on this PC can connect.",
+                none(),
+                true,
             ))
             .child(row(
                 title("Quit RustyMix"),
