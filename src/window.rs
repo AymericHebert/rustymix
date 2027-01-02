@@ -795,6 +795,7 @@ impl MixerWindow {
         let sound = Category::ALL.map(|c| crate::shared::group_sound(&f.config, &f.apps, c, f.balance)).into_iter().fold(0., f32::max);
         // the wheel turns it: drawn, not a control
         let turned = f.config.use_wheel && f.headset.is_some();
+        let middle = f.balance == Balance::NEUTRAL;
         let balance = balance_look(f.balance.position(), p);
         v_flex()
             .size_full()
@@ -828,7 +829,16 @@ impl MixerWindow {
                         pull_row(&self.wheel, "ChatMix balance", balance, p)
                     })
                     .child(words("Chat", 12., p.sub))
-                    .child(div().flex_none().mx(px(4.)).w(px(1.)).h(px(18.)).bg(p.line))
+                    // (always there, so that the slider never changes its length)
+                    .child(
+                        picture("center-chatmix", "icons/rotate-ccw.svg", "ChatMix back to the middle", if middle { p.track } else { p.sub }, p)
+                            .ml(px(-6.))
+                            .on_click(cx.listener(|t, _, _, cx| {
+                                t.shared.lock().center_chatmix();
+                                cx.notify()
+                            })),
+                    )
+                    .child(div().flex_none().mr(px(4.)).w(px(1.)).h(px(18.)).bg(p.line))
                     .child(mute("mute-master", "everything", studio.muted, p).on_click(cx.listener(|t, _, _, cx| {
                         t.change(|c| c.studio.muted = !c.studio.muted);
                         cx.notify()

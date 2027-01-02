@@ -171,6 +171,8 @@ pub struct State {
     pub dirty: bool,
     pub apps: Vec<LiveApp>,
     pub headset: Option<Headset>,
+    /// Where the wheel stood when the ChatMix was put back to the middle. It counts again as soon as it is turned.
+    pub wheel_ignored_at: Option<(u8, u8)>,
     /// The game being played that has a profile, and the one the user wants their own EQ for until it is closed.
     pub game: Option<AppKey>,
     pub own_eq: Option<AppKey>,
@@ -243,6 +245,24 @@ impl State {
         [game, chat, media, aux, self.mic().sound(), game.max(chat).max(media).max(aux)]
     }
 
+    /// Takes in what the headset says, or that it is gone.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn hear_headset(&mut self, headset: Option<Headset>) {
+        if headset.as_ref().map(|h| (h.game, h.chat)) != self.wheel_ignored_at {
+            self.wheel_ignored_at = None;
+        }
+        self.headset = headset;
+    }
+
+    /// Game and Chat both full again. A wheel that is somewhere else is ignored until it is turned.
+    pub fn center_chatmix(&mut self) {
+        if self.wheel_decides() {
+            self.wheel_ignored_at = self.headset.as_ref().map(|h| (h.game, h.chat));
+        } else {
+            self.change(|c| c.turn_chatmix(0.));
+        }
+    }
+
     /// The wheel sets the balance, not the slider on the screen.
     pub fn wheel_decides(&self) -> bool {
         self.config.use_wheel && self.headset.is_some()
@@ -254,7 +274,7 @@ impl State {
             && let Some(h) = &self.headset
             && let Some(b) = Balance::from_headset(h.game, h.chat)
         {
-            return b;
+            return if self.wheel_ignored_at == Some((h.game, h.chat)) { Balance::NEUTRAL } else { b };
         }
         Balance::from_position(self.config.manual_chatmix)
     }
@@ -397,5 +417,30 @@ mod tests {
         assert_eq!(s.lock().balance(), Balance { game: 1.0, chat: 0.4 });
         s.lock().config.use_wheel = false;
         assert_eq!(s.lock().balance().game, 0.0);
+    }
+
+    #[test]
+    fn back_to_the_middle_counts_until_the_wheel_is_turned() {
+        let s = Shared::new(Config { manual_chatmix: 1.0, ..Config::default() });
+        let mut s = s.lock();
+        s.center_chatmix();
+        assert_eq!((s.balance(), s.dirty), (Balance::NEUTRAL, true));
+
+        let at = |game, battery| Some(Headset { name: "x".into(), game, chat: 100, battery: Some(battery), charging: false });
+        s.config.manual_chatmix = 0.5;
+        s.config.use_wheel = true;
+        s.hear_headset(at(40, 75));
+        s.center_chatmix();
+        assert_eq!((s.balance(), s.config.manual_chatmix), (Balance::NEUTRAL, 0.5));
+        s.hear_headset(at(40, 50));
+        assert_eq!(s.balance(), Balance::NEUTRAL, "only the battery changed");
+        s.hear_headset(at(50, 50));
+        assert_eq!(s.balance().game, 0.5);
+        s.hear_headset(at(40, 50));
+        assert_eq!(s.balance().game, 0.4, "the wheel counts again, also where it was");
+        s.center_chatmix();
+        s.hear_headset(None);
+        s.hear_headset(at(40, 50));
+        assert_eq!(s.balance().game, 0.4);
     }
 }

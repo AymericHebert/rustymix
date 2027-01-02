@@ -360,7 +360,6 @@ pub struct Balance {
 }
 
 impl Balance {
-    #[cfg(test)]
     pub const NEUTRAL: Balance = Balance { game: 1.0, chat: 1.0 };
 
     /// What the Arctis 7+ reports: Game and Chat each 0..=100 (both 100 in the middle, the side the wheel is turned away from going

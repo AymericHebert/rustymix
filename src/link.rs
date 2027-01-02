@@ -8,7 +8,7 @@
 //! |---|---|
 //! | `{"type":"watch","levels":true,"apps":true}` | what it shows just now, so that the rest is not sent |
 //! | `{"type":"set","n":1,"channel":"game","volume":0.5}` | `muted` in the place of `volume`, or both |
-//! | `{"type":"balance","n":2,"position":-0.2}` | the ChatMix, -1 (all Game) to 1 (all Chat) |
+//! | `{"type":"balance","n":2,"position":-0.2}` | the ChatMix, -1 (all Game) to 1 (all Chat). While the wheel sets it, only 0 works, until the wheel is turned |
 //! | `{"type":"move","n":3,"app":"discord.exe","to":"chat"}` | puts an app in another group |
 //! | `{"type":"icon","app":"discord.exe"}` | an app's picture |
 //!
@@ -216,6 +216,10 @@ impl Talk {
         Self::allowed(&s)?;
         if !position.is_finite() {
             return Err(No::Nonsense);
+        }
+        if position == 0. {
+            s.center_chatmix();
+            return Ok(());
         }
         if s.wheel_decides() {
             return Err(No::Wheel);
@@ -464,6 +468,10 @@ mod tests {
         let now = news(&mut t).remove(0);
         assert_eq!((&now["is"]["wheel"], &now["is"]["headset"]), (&json!(true), &json!({ "level": 75, "charging": true })));
         assert!(now["is"]["balance"].as_f64().unwrap() < -0.5);
+        // back to the middle works even then
+        assert_eq!(ask(&mut t, json!({ "type": "balance", "position": 0 })), None);
+        let now = news(&mut t).remove(0);
+        assert_eq!((&now["is"]["wheel"], &now["is"]["balance"]), (&json!(true), &json!(0.0)));
     }
 
     #[test]

@@ -75,7 +75,7 @@ RustyMix is not signed, so Windows SmartScreen or Defender may warn about it. Ea
 
 ### Optional SteelSeries wheel
 
-Turn on **Settings → Use the SteelSeries ChatMix wheel** for the receiver of an Arctis 7+, 7P+, 7X+ or 7+ Destiny, or of an Arctis Nova 7 or 7X of either generation. The Nova 7 has not been tried on a real headset yet, so please [report](https://github.com/AymericHebert/rustymix/issues) how it goes. The on-screen slider takes over when the wheel is disabled or the receiver is disconnected.
+Turn on **Settings → Use the SteelSeries ChatMix wheel** for the receiver of an Arctis 7+, 7P+, 7X+ or 7+ Destiny, or of an Arctis Nova 7 or 7X of either generation. The Nova 7 has not been tried on a real headset yet, so please [report](https://github.com/AymericHebert/rustymix/issues) how it goes. The on-screen slider takes over when the wheel is disabled or the receiver is disconnected. The round arrow beside it puts the ChatMix back to the middle. With a wheel that holds until you turn it.
 
 ### Settings and background audio
 
