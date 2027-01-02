@@ -82,6 +82,7 @@ Turn on **Settings → Use the SteelSeries ChatMix wheel** for the receiver of a
 - Choose **System**, **Light** or **Dark**. The accent colour follows rustyfiles when available, otherwise Windows.
 - **HyperGlass** puts rustyfiles' glass behind the window. It is part of RustyMix, so there is nothing to install. On a PC that cannot draw it, the window stays plain and Settings says why.
 - The mix stays active while the window is closed. Use **Quit**, in Settings or in the icon's menu, to give every open app its own volume back, including hidden ones, and every app its own output.
+- **Let rustydeck control RustyMix** puts this mixer on an iPad, through [rustydeck](https://github.com/AymericHebert/rustydeck) 0.9.0 or newer on the same PC. Only programs of your own Windows account on this PC can connect, and nothing goes over the network. Turn it off to keep them out.
 - Settings and app assignments are saved in `%APPDATA%\rustymix\config.json`. If that file cannot be read, RustyMix starts with fresh settings and keeps the old file beside it as `config.unread.json`.
 - An app that keeps putting back a volume of its own is left at it for a while, and **Apps** says so. Moving its slider tries again.
 - SteelSeries Sonar is not listed and keeps its own volume and output. The Mixer tells you when it runs too, because two mixers undo each other's work.

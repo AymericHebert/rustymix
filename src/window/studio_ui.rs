@@ -3,7 +3,7 @@
 use super::*;
 use gpui_kit::accesskit::Toggled;
 use gpui_kit::component::spinner::Spinner;
-use crate::shared::Health;
+use crate::shared::{Health, Mic};
 use crate::studio::{DEFAULT, Device, Equalizer, Filter, HEADSET, NAMES, Studio, cable_end};
 use crate::paste::{self, Found, Pasted};
 use crate::{dsp::Coeff, profiles};
@@ -198,7 +198,7 @@ impl StudioUi {
             this.column = MIC;
             let mut s = this.shared.lock();
             let id = s.config.studio.strips[MIC].source.clone();
-            s.mic_request = Some((id, crate::shared::MicChange::Level(slider_value(event) / 100.)));
+            s.ask_mic(id, crate::shared::MicChange::Level(slider_value(event) / 100.));
         }));
         Self {
             channel: HEADSET,
@@ -346,14 +346,10 @@ fn free_name(s: &Studio, name: &str) -> String {
     (2..).map(|j| format!("{name} {j}")).find(|n| !taken(n)).unwrap_or_default()
 }
 
-/// What the microphone does just now, whoever sets its level: Windows, or RustyMix where it carries the sound itself.
+/// What the microphone does just now, and the slider for whoever sets its level.
 struct MicNow<'a> {
     slider: &'a Entity<SliderState>,
-    /// Windows' own mute to change, if it is Windows'.
-    device: Option<(String, bool)>,
-    volume: f32,
-    muted: bool,
-    peak: f32,
+    mic: Mic,
     note: String,
 }
 
@@ -551,41 +547,26 @@ impl MixerWindow {
     // ------------------------------------------------------------ the microphone in the Mixer
 
     fn mic_now<'a>(&'a self, f: &Frame) -> MicNow<'a> {
-        let v = &f.config.studio.voice;
-        let mic = &f.config.studio.strips[MIC];
-        // Where RustyMix sends the microphone on by itself, that is the level that counts.
-        let direct = f.engine[1] != Health::Absent || mic.output.is_empty() && !f.monitor;
-        match f.hardware.as_ref().filter(|h| direct && h.0 == mic.source) {
-            Some((id, level, muted, peak)) => MicNow {
-                slider: &self.studio.hardware,
-                device: Some((id.clone(), !*muted)),
-                volume: *level,
-                muted: *muted,
-                peak: *peak,
-                note: String::new(),
-            },
-            None => MicNow {
-                slider: &self.studio.send,
-                device: None,
-                volume: v.volume,
-                muted: v.muted,
-                peak: f.mic_peak,
-                note: f.status[MIC].clone(),
-            },
-        }
+        let mic = Mic::now(&f.config, &f.engine[1], f.hardware.as_ref(), f.mic_peak, f.monitor);
+        let (slider, note) = match mic.device {
+            Some(_) => (&self.studio.hardware, String::new()),
+            None => (&self.studio.send, f.status[MIC].clone()),
+        };
+        MicNow { slider, mic, note }
     }
 
     fn mic_mute(&self, id: &'static str, now: &MicNow, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let device = now.device.clone();
-        mute(id, "the microphone", now.muted, p).on_click(Self::on(cx, move |t| match &device {
-            Some((id, on)) => t.shared.lock().mic_request = Some((id.clone(), crate::shared::MicChange::Mute(*on))),
+        // Windows' own mute to change, if it is Windows'.
+        let device = now.mic.device.clone().map(|id| (id, !now.mic.muted));
+        mute(id, "the microphone", now.mic.muted, p).on_click(Self::on(cx, move |t| match &device {
+            Some((id, on)) => t.shared.lock().ask_mic(id.clone(), crate::shared::MicChange::Mute(*on)),
             None => t.change(|c| c.studio.voice.muted = !c.studio.voice.muted),
         }))
     }
 
     /// What moves the microphone's level: Windows' own where it can, as the other apps hear it.
     fn mic_level(now: &MicNow, p: &Palette) -> Level {
-        Level { at: now.volume, live: Some(now.volume * now.peak.sqrt().min(1.)), color: p.color(Tone::Mic), off: now.muted }
+        Level { at: now.mic.volume, live: Some(now.mic.sound()), color: p.color(Tone::Mic), off: now.mic.muted }
     }
 
     pub(super) fn mic_column(&self, high: f32, f: &Frame, p: &Palette, cx: &Context<Self>) -> AnyElement {
@@ -1137,17 +1118,10 @@ impl MixerWindow {
         let hardware = f.hardware.as_ref().filter(|h| h.0 == mic.source);
         // Windows' own level first: this page is about the device.
         let now = match hardware {
-            Some((id, level, muted, peak)) => MicNow {
-                slider: &self.studio.hardware,
-                device: Some((id.clone(), !*muted)),
-                volume: *level,
-                muted: *muted,
-                peak: *peak,
-                note: String::new(),
-            },
+            Some(h) => MicNow { slider: &self.studio.hardware, mic: Mic::of_device(h), note: String::new() },
             None => self.mic_now(f),
         };
-        let level = if now.device.is_some() { "Windows mic level" } else { "Microphone volume" };
+        let level = if now.mic.device.is_some() { "Windows mic level" } else { "Microphone volume" };
         let state = if mic.source.is_empty() {
             "Select a mic to begin".to_string()
         } else if voice.muted && !engine && !send.is_empty() {
@@ -1162,7 +1136,7 @@ impl MixerWindow {
             .size_full()
             .gap(px(3.))
             .px(px(3.))
-            .when(now.muted, |el| el.opacity(0.4))
+            .when(now.mic.muted, |el| el.opacity(0.4))
             .children((0..WAVE).map(|j| {
                 // (the newest at the right)
                 let v = (j + self.studio.peaks.len()).checked_sub(WAVE).and_then(|k| self.studio.peaks.get(k)).copied().unwrap_or(0.);
@@ -1237,7 +1211,7 @@ impl MixerWindow {
                     .child(words(level, 13., p.ink).flex_none().font_semibold())
                     .child(self.mic_mute("mute-input", &now, p, cx))
                     .child(slider(now.slider, level, Self::mic_level(&now, p), p))
-                    .child(value(if now.muted { "Off".into() } else { format!("{:.0}", now.volume * 100.) }, 13., p)),
+                    .child(value(if now.mic.muted { "Off".into() } else { format!("{:.0}", now.mic.volume * 100.) }, 13., p)),
             )
             .child(
                 h_flex()

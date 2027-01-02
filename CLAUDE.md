@@ -13,6 +13,7 @@ The window is small and opens over the tray icon. How it works is in [docs/compa
 | `src/window.rs`, `src/window/` | The window: mixer, apps and settings in `window.rs`; equalizer, microphone and profiles in `studio_ui.rs`; shared controls in `parts.rs` |
 | `src/look.rs`, `src/glass.rs` | Colours, accent, font; HyperGlass behind the window |
 | `src/main.rs`, `src/corner.rs`, `src/tray.rs`, `src/platform.rs` | Start, opening and closing the window, where it goes on the screen, tray icon, what only Windows has |
+| `src/link.rs`, `src/link/pipe.rs` | The pipe through which rustydeck shows and changes the mixer. The questions and answers are written at the top of `link.rs`; rustydeck's side is its `src/mixer.rs`, so a change needs both |
 | `src/model.rs`, `src/shared.rs` | Settings (`Config`), and the state shared between the window and the audio thread |
 | `src/audio.rs`, `src/audio/policy.rs`, `src/hold.rs` | Volumes, which output each app plays on, and apps that set their own volume |
 | `src/games.rs`, `src/programs.rs`, `src/icon.rs` | A game's own profile and when it plays; which program is in front, real names and icons |
