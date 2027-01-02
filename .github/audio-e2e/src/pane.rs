@@ -183,10 +183,28 @@ fn game(pane: &Pane, settings: &Path, check: &mut impl FnMut(&str, bool)) -> Res
         check("the game's window opens", false);
         return Ok(());
     };
-    // (only who was clicked last may put a window in front)
-    let mut at = RECT::default();
-    unsafe { GetWindowRect(window, &mut at)? };
-    click_at(POINT { x: (at.left + at.right) / 2, y: at.top + 12 })?;
+    let in_front = (0..20).any(|_| {
+        sleep(500);
+        let mut at = RECT::default();
+        if unsafe { !IsWindowVisible(window).as_bool() || GetWindowRect(window, &mut at).is_err() } {
+            return false;
+        }
+        if unsafe { GetForegroundWindow() } != window {
+            // (only who was clicked last may put a window in front)
+            let _ = click_at(POINT { x: (at.left + at.right) / 2, y: at.top + 12 });
+            let _ = unsafe { SetForegroundWindow(window) };
+            sleep(500);
+        }
+        unsafe { GetForegroundWindow() == window }
+    });
+    if !in_front {
+        let (mut title, mut at, other) = ([0u16; 100], RECT::default(), unsafe { GetForegroundWindow() });
+        let len = unsafe { GetWindowTextW(other, &mut title) } as usize;
+        let _ = unsafe { GetWindowRect(window, &mut at) };
+        println!("     {other:?} {:?} is in front of {window:?} at {at:?}", String::from_utf16_lossy(&title[..len]));
+    }
+    check("the game is in front", in_front);
+    picture("7 The game");
     check("a game in front plays its profile", soon(10, &playing));
     check("the program's own name is known", soon(5, &|t| t.contains("CharacterMap")));
     // RustyMix over the game changes nothing
