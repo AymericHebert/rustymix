@@ -1050,6 +1050,7 @@ impl MixerWindow {
         let program = if key == crate::model::SYSTEM_SOUNDS { "Windows" } else { &key };
         let about = match (hidden, playing) {
             (true, _) => format!("{program} · muted"),
+            _ if f.apps.iter().any(|a| a.key == key && a.own_volume) => format!("{program} · sets its own volume"),
             (_, true) => format!("{program} · playing"),
             _ => program.to_string(),
         };
@@ -1283,7 +1284,7 @@ mod tests {
 
     #[test]
     fn the_mixer_shows_the_open_apps_of_a_group_in_their_order() {
-        let apps = ["steam.exe", "cs2.exe", "firefox.exe"].map(|k| LiveApp { key: k.into(), active: true, peak: 0. });
+        let apps = ["steam.exe", "cs2.exe", "firefox.exe"].map(|k| LiveApp { key: k.into(), active: true, ..Default::default() });
         let mut config = Config::default();
         config.assign.insert("firefox.exe".into(), Media);
         let names = |config: &Config, c| group(config, &apps, c).into_iter().map(|a| a.key).collect::<Vec<_>>();
@@ -1299,7 +1300,7 @@ mod tests {
 
     #[test]
     fn the_app_whose_volume_shows_is_the_chosen_one_while_it_is_there() {
-        let apps = ["steam.exe", "cs2.exe"].map(|k| LiveApp { key: k.into(), active: true, peak: 0. });
+        let apps = ["steam.exe", "cs2.exe"].map(|k| LiveApp { key: k.into(), active: true, ..Default::default() });
         let shown = |lit: Option<&str>| chosen(&apps, lit.map(String::from).as_ref()).map(|a| a.key.clone());
         assert_eq!(shown(None).as_deref(), Some("steam.exe"));
         assert_eq!(shown(Some("cs2.exe")).as_deref(), Some("cs2.exe"));

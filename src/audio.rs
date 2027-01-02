@@ -23,11 +23,12 @@ use windows::Win32::Media::Audio::{
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_NATIVE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetProcessTimes, OpenProcess, PROCESS_NAME_NATIVE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::core::{GUID, Interface, Owned, PWSTR};
 
-use crate::model::{AppKey, SYSTEM_SOUNDS};
+use crate::hold::Hold;
+use crate::model::{AppKey, Category, Process, SYSTEM_SOUNDS, WEBVIEW, app_of, host_of, is_sonar};
 use crate::shared::{LiveApp, Shared};
 
 /// Marks the volume changes this engine makes, so they can be told from anyone else's.
@@ -38,14 +39,15 @@ const RESCAN: Duration = Duration::from_secs(1);
 
 struct Session {
     key: AppKey,
+    /// The program of the process itself, which is another one for a web page shown inside an app.
+    exe: AppKey,
     pid: u32,
     route_error: bool,
     endpoint: String,
     control: IAudioSessionControl,
     volume: ISimpleAudioVolume,
     meter: Option<IAudioMeterInformation>,
-    /// What this engine last set; `None` until it has set anything.
-    last_set: Option<f32>,
+    hold: Hold,
     seen: bool,
 }
 
@@ -67,7 +69,7 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
     unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
     let devices: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
     let mut sessions: HashMap<String, Session> = HashMap::new();
-    let mut names: HashMap<u32, Option<AppKey>> = HashMap::new();
+    let mut names: Names = HashMap::new();
     let original = shared.lock().config.studio.previous_outputs.clone();
     let mut router = policy::Router::open(original).ok();
     let mut endpoints = Vec::new();
@@ -104,8 +106,8 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
                 engine.stop();
             }
             if let Some(r) = &mut router {
-                let open = sessions.values().filter(|s| s.pid != 0 && program_name(s.pid).as_ref() == Some(&s.key));
-                r.give_back(&open.map(|s| (s.pid, s.key.clone())).collect::<Vec<_>>());
+                let open = sessions.values().filter(|s| s.pid != 0 && program_name(s.pid).as_ref() == Some(&s.exe));
+                r.give_back(&open.map(|s| (s.pid, s.exe.clone())).collect::<Vec<_>>());
             }
             for s in sessions.values_mut() {
                 // (one that was never seen before has been left alone)
@@ -183,13 +185,25 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
                 bridge = None
             }
         }
-        let mut learnt: Vec<AppKey> = Vec::new();
+        // Windows keeps one output for each program, so the apps that share a helper share that too. The chat app among them
+        // decides: that is where a call has to be heard.
+        let mut groups: HashMap<AppKey, Category> = HashMap::new();
+        if rescan {
+            for s in sessions.values().filter(|s| !is_sonar(&s.key)) {
+                let c = config.category_of(&s.key);
+                let group = groups.entry(s.exe.clone()).or_insert(c);
+                if *group != Category::Chat && (c == Category::Chat || c < *group) {
+                    *group = c
+                }
+            }
+        }
+        let mut learnt: Vec<(AppKey, AppKey)> = Vec::new();
         let mut live: HashMap<AppKey, LiveApp> = HashMap::new();
         for s in sessions.values_mut() {
-            if rescan && s.pid != 0 && program_name(s.pid).as_ref() == Some(&s.key) {
-                let target = &targets[config.category_of(&s.key).index()];
+            if rescan && s.pid != 0 && program_name(s.pid).as_ref() == Some(&s.exe) {
+                let target = groups.get(&s.exe).map_or("", |c| &targets[c.index()]);
                 s.route_error = match &mut router {
-                    Some(r) => r.apply(s.pid, &s.key, target).is_err(),
+                    Some(r) => r.apply(s.pid, &s.exe, target).is_err(),
                     None => !target.is_empty(),
                 };
             }
@@ -198,33 +212,25 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
             }
             let Ok(current) = (unsafe { s.volume.GetMasterVolume() }) else { continue };
 
-            match s.last_set {
-                // first sight of an app never seen before: the volume Windows has for it is the user's own, keep it as the app's
-                None if !config.app_volume.contains_key(&s.key) => {
-                    config.app_volume.insert(s.key.clone(), if current > 0.02 { current.clamp(0.0, 1.0) } else { 1.0 });
-                    learnt.push(s.key.clone());
-                }
-                // someone else moved it since (Windows' volume mixer, the app): that becomes the app's own volume
-                Some(last) if (current - last).abs() > 0.01 && config.adopt_outside_change(&s.key, current, balance) => {
-                    learnt.push(s.key.clone());
-                }
-                _ => {}
+            let known = config.take_over(&s.key, &s.exe);
+            let (volume, new) = s.hold.turn(&s.key, current, &mut config, balance, started);
+            if known || new {
+                learnt.push((s.key.clone(), s.exe.clone()));
             }
-
-            let target = config.session_level(&s.key, balance);
-            if s.last_set.is_none_or(|l| (l - target).abs() > 0.001)
-                || (current - target).abs() > 0.01
-                || (target == 0.0 && current > 0.0)
-            {
-                match unsafe { s.volume.SetMasterVolume(target, &OUR_CONTEXT) } {
-                    Ok(()) => s.last_set = Some(target),
+            if let Some(volume) = volume {
+                match unsafe { s.volume.SetMasterVolume(volume, &OUR_CONTEXT) } {
+                    Ok(()) => s.hold.done(volume),
                     Err(e) => log::debug!("{}: {e}", s.key),
                 }
+            }
+            if is_sonar(&s.key) {
+                continue;
             }
 
             let active = unsafe { s.control.GetState() }.is_ok_and(|st| st == AudioSessionStateActive);
             let peak = s.meter.as_ref().and_then(|m| unsafe { m.GetPeakValue() }.ok()).unwrap_or(0.0);
-            let e = live.entry(s.key.clone()).or_insert_with(|| LiveApp { key: s.key.clone(), active: false, peak: 0.0 });
+            let e = live.entry(s.key.clone()).or_insert_with(|| LiveApp { key: s.key.clone(), ..Default::default() });
+            e.own_volume |= s.hold.left_alone(started);
             e.active |= active;
             e.peak = e.peak.max(peak);
         }
@@ -240,7 +246,8 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
             s.status = status;
             s.mic_peak = mic_peak;
             // only the app volumes it learnt are the engine's to write: anything the window changed meanwhile stays
-            for key in learnt {
+            for (key, exe) in learnt {
+                s.config.take_over(&key, &exe);
                 let v = config.app_volume(&key);
                 s.config.app_volume.insert(key, v);
                 s.dirty = true;
@@ -255,7 +262,7 @@ fn run(shared: &Shared) -> windows::core::Result<()> {
 fn scan(
     devices: &IMMDeviceEnumerator,
     sessions: &mut HashMap<String, Session>,
-    names: &mut HashMap<u32, Option<AppKey>>,
+    names: &mut Names,
 ) -> windows::core::Result<()> {
     for s in sessions.values_mut() {
         s.seen = false;
@@ -281,7 +288,7 @@ fn scan(
 fn add(
     control: IAudioSessionControl,
     sessions: &mut HashMap<String, Session>,
-    names: &mut HashMap<u32, Option<AppKey>>,
+    names: &mut Names,
     endpoint: &str,
 ) -> windows::core::Result<()> {
     if unsafe { control.GetState()? } == AudioSessionStateExpired {
@@ -305,13 +312,15 @@ fn add(
     if pid == std::process::id() {
         return Ok(());
     }
+    let program = if pid == 0 { None } else { names.entry(pid).or_insert_with(|| app_and_program(pid)).clone() };
     let key = if pid == 0 {
         SYSTEM_SOUNDS.to_string()
     } else {
         // (a program Windows will not name, such as a protected one, is left alone)
-        let Some(key) = names.entry(pid).or_insert_with(|| program_name(pid)).clone() else { return Ok(()) };
-        key
+        let Some((key, _)) = &program else { return Ok(()) };
+        key.clone()
     };
+    let exe = program.map_or_else(|| key.clone(), |(_, exe)| exe);
     let volume: ISimpleAudioVolume = control.cast()?;
     let meter: Option<IAudioMeterInformation> = control.cast().ok();
     let _ = unhide(&control);
@@ -320,13 +329,14 @@ fn add(
         id,
         Session {
             key,
+            exe,
             pid,
             endpoint: endpoint.into(),
             route_error: false,
             control,
             volume,
             meter,
-            last_set: None,
+            hold: Hold::default(),
             seen: true,
         },
     );
@@ -377,6 +387,43 @@ fn program(pid: u32, native: bool) -> Option<String> {
 /// The file name at the end of a program's path, lower case (`discord.exe`).
 fn file_name(path: &str) -> AppKey {
     path.rsplit(['\\', '/']).next().unwrap_or_default().to_lowercase()
+}
+
+/// The app each process belongs to, and its own program.
+type Names = HashMap<u32, Option<(AppKey, AppKey)>>;
+
+fn app_and_program(pid: u32) -> Option<(AppKey, AppKey)> {
+    let exe = program_name(pid)?;
+    let host = if exe == WEBVIEW { host(pid) } else { None };
+    Some((app_of(host.unwrap_or_else(|| exe.clone())), exe))
+}
+
+/// The program that shows its web page in this process.
+fn host(pid: u32) -> Option<AppKey> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    let mut parents = HashMap::new();
+    unsafe {
+        let list = Owned::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?);
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(*list, &mut entry);
+        while more.is_ok() {
+            parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+            more = Process32NextW(*list, &mut entry);
+        }
+    }
+    host_of(pid, |pid| Some(Process { parent: *parents.get(&pid)?, started: started(pid)?, exe: program_name(pid)? }))
+}
+
+/// When a process started, as Windows counts.
+fn started(pid: u32) -> Option<u64> {
+    let [mut made, mut ended, mut kernel, mut user] = [windows::Win32::Foundation::FILETIME::default(); 4];
+    unsafe {
+        let process = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
+        GetProcessTimes(*process, &mut made, &mut ended, &mut kernel, &mut user).ok()?;
+    }
+    Some((made.dwHighDateTime as u64) << 32 | made.dwLowDateTime as u64)
 }
 
 fn program_name(pid: u32) -> Option<AppKey> {

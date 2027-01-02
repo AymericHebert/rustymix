@@ -77,7 +77,9 @@ Turn on **Settings → Use the SteelSeries ChatMix wheel** for an Arctis 7+, 7P+
 - Choose **System**, **Light** or **Dark**. The accent colour follows rustyfiles when available, otherwise Windows.
 - **HyperGlass** puts rustyfiles' glass behind the window. It is part of RustyMix, so there is nothing to install. On a PC that cannot draw it, the window stays plain and Settings says why.
 - The mix stays active while the window is closed. Use **Quit**, in Settings or in the icon's menu, to give every open app its own volume back, including hidden ones, and every app its own output.
-- Settings and app assignments are saved in `%APPDATA%\rustymix\config.json`.
+- Settings and app assignments are saved in `%APPDATA%\rustymix\config.json`. If that file cannot be read, RustyMix starts with fresh settings and keeps the old file beside it as `config.unread.json`.
+- An app that keeps putting back a volume of its own is left at it for a while, and **Apps** says so. Moving its slider tries again.
+- SteelSeries Sonar is not listed and keeps its own volume and output. Two mixers would undo each other's work.
 
 ## Uninstall
 
@@ -118,4 +120,4 @@ The executable is written to `target\release\rustymix.exe`. See the [release gui
 
 ## License and credits
 
-Released under the [MIT license](LICENSE). The audio engine and its setup are adapted from [rustyeq](https://github.com/gelenmedya/rustyeq) by Özer Güzel. The window styling uses code from [HyperTask](https://github.com/gelenmedya/hypertask) and [rustyfiles](https://github.com/gelenmedya/rustyfiles), and HyperGlass is rustyfiles' own glass engine. The font in builds for Linux is [Figtree](https://github.com/erikdkennedy/figtree), under the [SIL Open Font License](assets/fonts/OFL.txt). Noise cancellation uses [nnnoiseless](https://github.com/jneem/nnnoiseless), a Rust version of [RNNoise](https://github.com/xiph/rnnoise), and [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) by Hendrik Schröter, run by [dfn3_rs](https://github.com/TanixLu/dfn3_rs). [Earshot](https://github.com/pykeio/earshot) by Carson M. tells a voice from other sounds. The SteelSeries receiver protocol is documented by [HeadsetControl](https://github.com/Sapd/HeadsetControl).
+Released under the [MIT license](LICENSE). The audio engine and its setup are adapted from [rustyeq](https://github.com/gelenmedya/rustyeq) by Özer Güzel. The window styling uses code from [HyperTask](https://github.com/gelenmedya/hypertask) and [rustyfiles](https://github.com/gelenmedya/rustyfiles), and HyperGlass is rustyfiles' own glass engine. The font in builds for Linux is [Figtree](https://github.com/erikdkennedy/figtree), under the [SIL Open Font License](assets/fonts/OFL.txt). Noise cancellation uses [nnnoiseless](https://github.com/jneem/nnnoiseless), a Rust version of [RNNoise](https://github.com/xiph/rnnoise), and [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) by Hendrik Schröter, run by [dfn3_rs](https://github.com/TanixLu/dfn3_rs). [Earshot](https://github.com/pykeio/earshot) by Carson M. tells a voice from other sounds. The SteelSeries receiver protocol is documented by [HeadsetControl](https://github.com/Sapd/HeadsetControl). Telling which app a web page inside it belongs to, and staying out of Sonar's way, follow [BaseDeck](https://github.com/OverbuiltWorks/BaseDeck).

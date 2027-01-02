@@ -1,18 +1,24 @@
 //! What the audio engine, the headset reader and the window share, behind one lock. Each side holds it only to copy in or out.
 
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::{ErrorKind, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
-use crate::model::{AppKey, Balance, Category, Config, display_name};
+use crate::model::{AppKey, Balance, Category, Config, display_name, is_sonar};
 
 /// An app that has sound open right now, as the window shows it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct LiveApp {
     pub key: AppKey,
     /// Whether it is playing (an open but quiet session is listed too, greyed).
     pub active: bool,
     /// Its loudest session's level just now, 0..=1, for the meter.
     pub peak: f32,
+    /// It keeps setting its own volume, so the mixer leaves that alone.
+    pub own_volume: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,6 +51,7 @@ impl AppFilter {
         for app in apps {
             known.insert(&app.key, app.active);
         }
+        known.retain(|key, _| !is_sonar(key));
         let query = search.trim().to_lowercase();
         let mut rows = Vec::new();
         for (key, active) in known {
@@ -167,27 +174,60 @@ pub fn config_path() -> Option<PathBuf> {
     Some(dirs::config_dir()?.join("rustymix").join("config.json"))
 }
 
+/// The settings file could not be read. It is then kept under another name before a new one takes its place.
+static UNREAD: AtomicBool = AtomicBool::new(false);
+
 pub fn load_config() -> Config {
     let Some(path) = config_path() else { return Config::default() };
-    match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Config::updated).unwrap_or_else(|e| {
-            log::warn!("{}: {e}; starting from the defaults", path.display());
-            Config::default()
-        }),
-        Err(_) => Config::default(),
+    read_config(&path).unwrap_or_else(|e| {
+        log::warn!("{}: {e}; starting from the defaults", path.display());
+        UNREAD.store(true, Relaxed);
+        Config::default()
+    })
+}
+
+/// The settings in this file, or the defaults if there is none.
+fn read_config(path: &Path) -> Result<Config, String> {
+    let mut tries = 0;
+    let bytes = loop {
+        match std::fs::read(path) {
+            Ok(bytes) => break bytes,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Config::default()),
+            // (another program has it open for a moment, a virus scanner usually)
+            Err(_) if tries < 10 => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(e.to_string()),
+        }
+        tries += 1;
+    };
+    serde_json::from_slice(&bytes).map(Config::updated).map_err(|e| e.to_string())
+}
+
+/// Where a settings file goes that could not be read.
+pub fn unread_path(path: &Path) -> PathBuf {
+    path.with_file_name("config.unread.json")
+}
+
+pub fn save_config(config: &Config) -> Result<(), String> {
+    let path = config_path().ok_or("no settings folder")?;
+    if UNREAD.load(Relaxed) {
+        match std::fs::rename(&path, unread_path(&path)) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("the old ones cannot be kept: {e}")),
+            _ => UNREAD.store(false, Relaxed),
+        }
     }
+    write_config(&path, config)
 }
 
 /// Writes beside and renames over, so a crash half way leaves the old file whole.
-pub fn save_config(config: &Config) -> Result<(), String> {
-    let path = config_path().ok_or("no settings folder")?;
+fn write_config(path: &Path, config: &Config) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let tmp = path.with_extension("json.tmp");
     let text = serde_json::to_vec_pretty(config).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    // (on the disk before it gets its name, or a power cut could leave an empty file)
+    let write = || File::create(&tmp).and_then(|mut f| f.write_all(&text).and_then(|()| f.sync_all()));
+    write().and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -198,13 +238,15 @@ mod tests {
     fn filters_combine_with_search_and_include_hidden_offline_apps() {
         let mut cfg = Config::default();
         cfg.hidden_apps.insert("offline.exe".into());
-        let apps = [LiveApp { key: "discord.exe".into(), active: true, peak: 0.0 }];
+        let apps = [LiveApp { key: "discord.exe".into(), active: true, ..Default::default() }];
         assert_eq!(AppFilter::Hidden.rows(&cfg, &apps, " OFF "), [("offline.exe".into(), false)]);
         assert!(AppFilter::Visible.rows(&cfg, &apps, "offline").is_empty());
         assert_eq!(AppFilter::Playing.rows(&cfg, &apps, ".EXE"), [("discord.exe".into(), true)]);
         assert_eq!(AppFilter::Category(Category::Chat).rows(&cfg, &apps, "discord.exe").len(), 1);
         assert!(AppFilter::Category(Category::Game).rows(&cfg, &apps, "discord.exe").is_empty());
         assert_eq!(AppFilter::All.rows(&cfg, &apps, "System sounds").len(), 1);
+        cfg.assign.insert("steelseriessonar.exe".into(), Category::Aux);
+        assert!(AppFilter::All.rows(&cfg, &apps, "steelseries").is_empty());
     }
 
     #[test]
@@ -216,6 +258,24 @@ mod tests {
         c.assign.insert("cs2.exe".into(), Category::Aux);
         c.channel_mut(Category::Media).volume = 0.3;
         save_config(&c).unwrap();
+        assert_eq!(load_config(), c);
+
+        // One that is damaged is kept, and the next settings are saved all the same.
+        let (path, damaged) = (config_path().unwrap(), r#"{"channels": [{"volu"#);
+        std::fs::write(&path, damaged).unwrap();
+        assert_eq!(load_config(), Config::default());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
+        save_config(&c).unwrap();
+        assert_eq!(std::fs::read_to_string(unread_path(&path)).unwrap(), damaged);
+        save_config(&Config::default()).unwrap();
+        assert_eq!(std::fs::read_to_string(unread_path(&path)).unwrap(), damaged);
+        // So is one that cannot be read at all. (A folder in its place is as good as a file that is locked.)
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        std::fs::remove_file(unread_path(&path)).unwrap();
+        assert_eq!(load_config(), Config::default());
+        save_config(&c).unwrap();
+        assert!(unread_path(&path).is_dir());
         assert_eq!(load_config(), c);
         let _ = std::fs::remove_dir_all(dir);
     }

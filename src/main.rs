@@ -12,6 +12,8 @@ mod arctis;
 mod corner;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod glass;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod hold;
 mod look;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod model;
@@ -256,6 +258,8 @@ async fn save_if_changed(shared: &Shared, executor: &BackgroundExecutor) {
     let saved = executor.spawn(async move { shared::save_config(&config) }).await;
     if let Err(e) = saved {
         log::warn!("settings not saved: {e}");
+        // (tried again in a second)
+        shared.lock().dirty = true;
     }
 }
 
@@ -464,6 +468,7 @@ mod demo {
                             key: k.to_string(),
                             active: i != 5,
                             peak: if i == 5 { 0.0 } else { (0.55 + 0.4 * (t * (1.3 + i as f32) + i as f32).sin()).clamp(0.0, 1.0) },
+                            ..Default::default()
                         })
                         .collect();
                     if wheel {

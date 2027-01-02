@@ -62,7 +62,7 @@ pub fn erase() {
 }
 
 fn remove_settings(path: &Path) {
-    for file in [path, &path.with_extension("json.tmp")] {
+    for file in [path, &path.with_extension("json.tmp"), &crate::shared::unread_path(path)] {
         let _ = std::fs::remove_file(file);
     }
     // (stays if there is anything else in it)
@@ -156,7 +156,7 @@ mod tests {
         for app in ["game.exe", "open.exe", "discord.exe"] {
             s.config.app_volume.insert(app.into(), 1.);
         }
-        s.apps.push(crate::shared::LiveApp { key: "open.exe".into(), active: false, peak: 0. });
+        s.apps.push(crate::shared::LiveApp { key: "open.exe".into(), ..Default::default() });
         assert!(missed(&s).is_empty());
         s.config.channel_mut(crate::model::Category::Game).volume = 0.5;
         assert_eq!(missed(&s), [display_name("game.exe")]);

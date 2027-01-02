@@ -14,7 +14,7 @@ The window is small and opens over the tray icon. How it works is in [docs/compa
 | `src/look.rs`, `src/glass.rs` | Colours, accent, font; HyperGlass behind the window |
 | `src/main.rs`, `src/corner.rs`, `src/tray.rs`, `src/platform.rs` | Start, opening and closing the window, where it goes on the screen, tray icon, what only Windows has |
 | `src/model.rs`, `src/shared.rs` | Settings (`Config`), and the state shared between the window and the audio thread |
-| `src/audio.rs`, `src/audio/policy.rs` | Volumes, and which output each app plays on |
+| `src/audio.rs`, `src/audio/policy.rs`, `src/hold.rs` | Volumes, which output each app plays on, and apps that set their own volume |
 | `src/studio.rs`, `src/setup.rs` | EQ and microphone settings, and putting the engine on a device |
 | `engine/`, `sound/` | The part that runs inside Windows' own audio process, and the sound processing |
 | `.github/audio-e2e/` | Tests that play and record real sound on Windows |

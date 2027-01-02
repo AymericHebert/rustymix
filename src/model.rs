@@ -66,6 +66,46 @@ pub type AppKey = String;
 
 pub const SYSTEM_SOUNDS: &str = "@system-sounds";
 
+/// What shows a web page inside another program, and plays its sound: many chat apps are made that way.
+pub const WEBVIEW: &str = "msedgewebview2.exe";
+
+/// The app that the program `exe` belongs to, where a part of it plays the sound.
+pub fn app_of(exe: AppKey) -> AppKey {
+    match exe.as_str() {
+        "ms-teams_modulehost.exe" => "ms-teams.exe".into(),
+        "whatsapp.root.exe" => "whatsapp.exe".into(),
+        _ => exe,
+    }
+}
+
+/// What is known of a running process: the one that started it, when that was, and its program.
+#[derive(Clone)]
+pub struct Process {
+    pub parent: u32,
+    pub started: u64,
+    pub exe: AppKey,
+}
+
+/// The program that shows its web page in the process `pid`, found by going up from there. Process numbers are used again, so a
+/// "parent" that is younger than its child is something else.
+pub fn host_of(pid: u32, look: impl Fn(u32) -> Option<Process>) -> Option<AppKey> {
+    let mut child = look(pid)?;
+    for _ in 0..6 {
+        let parent = look(child.parent).filter(|p| child.parent != 0 && p.started <= child.started)?;
+        if parent.exe != WEBVIEW {
+            // (Windows itself starts some, and then nobody can tell)
+            return (parent.exe != "svchost.exe").then_some(parent.exe);
+        }
+        child = parent;
+    }
+    None
+}
+
+/// SteelSeries' own mixer. It plays the sound of every app once more, so to turn it down with one group would turn down them all.
+pub fn is_sonar(app: &str) -> bool {
+    ["steelseriessonar.exe", "steelseriesgg.exe", "steelseriesggclient.exe", "steelseriesengine.exe", "steelseriesengine3.exe"].contains(&app)
+}
+
 /// One category's own settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -157,6 +197,7 @@ const DEFAULT_CHAT: &[&str] = &[
     "whatsapp.exe",
     "telegram.exe",
     "vesktop.exe",
+    "webex.exe",
 ];
 
 /// Music, video and the web: Media from the first start.
@@ -235,6 +276,9 @@ impl Config {
 
     /// The volume to give an app's audio session.
     pub fn session_level(&self, app: &str, wheel: Balance) -> f32 {
+        if is_sonar(app) {
+            return self.app_volume(app);
+        }
         if self.hidden_apps.contains(app) {
             return 0.0;
         }
@@ -244,16 +288,37 @@ impl Config {
     /// Someone set an app's volume outside the mixer (Windows' own volume mixer, or the app itself) to `observed`: the app's own
     /// slider takes the part of it that is not the category's, so the two stay in step instead of fighting. Nothing is learnt while
     /// the category is silent (muted, or the wheel all the way over): there is nothing to divide by. Gives whether it changed.
+    ///
+    /// An app that sets the volume it has anyway, or one above what the category leaves, means just that volume. To take it for a
+    /// part of the category's would make the app louder each time.
     pub fn adopt_outside_change(&mut self, app: &str, observed: f32, wheel: Balance) -> bool {
-        let level = self.category_level(self.category_of(app), wheel);
-        if self.hidden_apps.contains(app) || level < 0.02 {
+        let level = if is_sonar(app) { 1.0 } else { self.category_level(self.category_of(app), wheel) };
+        let own = self.app_volume(app);
+        if (self.hidden_apps.contains(app) && !is_sonar(app)) || level < 0.02 || (observed - own).abs() <= crate::hold::SAME {
             return false;
         }
-        let v = (observed / level).clamp(0.0, 1.0);
+        let v = if observed <= level { observed / level } else { observed.max(own) }.clamp(0.0, 1.0);
         if (v - self.app_volume(app)).abs() < 0.005 {
             return false;
         }
         self.app_volume.insert(app.to_string(), v);
+        true
+    }
+
+    /// An app whose sound was listed under its helper `exe` until now (see [`host_of`]) takes over what was chosen for that. Gives
+    /// whether there was anything.
+    pub fn take_over(&mut self, app: &str, exe: &str) -> bool {
+        if app == exe || self.app_volume.contains_key(app) {
+            return false;
+        }
+        let Some(volume) = self.app_volume.get(exe).copied() else { return false };
+        self.app_volume.insert(app.to_string(), volume);
+        if let Some(c) = self.assign.get(exe).copied() {
+            self.assign.entry(app.to_string()).or_insert(c);
+        }
+        if self.hidden_apps.contains(exe) {
+            self.hidden_apps.insert(app.to_string());
+        }
         true
     }
 }
@@ -388,6 +453,71 @@ mod tests {
         // a silent category learns nothing
         c.channel_mut(Category::Game).muted = true;
         assert!(!c.adopt_outside_change("cs2.exe", 0.9, Balance::NEUTRAL));
+    }
+
+    #[test]
+    fn a_volume_above_what_the_group_leaves_is_not_made_louder_still() {
+        let mut c = Config::default();
+        c.channel_mut(Category::Game).volume = 0.25;
+        c.app_volume.insert("cs2.exe".into(), 0.3);
+        assert!(!c.adopt_outside_change("cs2.exe", 0.3, Balance::NEUTRAL));
+        assert!(c.adopt_outside_change("cs2.exe", 0.6, Balance::NEUTRAL));
+        assert!((c.app_volume("cs2.exe") - 0.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sonar_is_left_alone() {
+        let mut c = Config::default();
+        c.channel_mut(Category::Game).volume = 0.5;
+        c.studio.muted = true;
+        c.app_volume.insert("steelseriessonar.exe".into(), 0.9);
+        assert_eq!(c.session_level("steelseriessonar.exe", Balance::NEUTRAL), 0.9);
+        assert!(c.adopt_outside_change("steelseriessonar.exe", 0.4, Balance::NEUTRAL));
+        assert_eq!(c.session_level("steelseriessonar.exe", Balance::NEUTRAL), 0.4);
+    }
+
+    #[test]
+    fn a_web_page_belongs_to_the_program_that_shows_it() {
+        let look = |pid| {
+            let (parent, started, exe) = match pid {
+                1 => (0, 0, "explorer.exe"),
+                10 => (1, 100, "whatsapp.root.exe"),
+                11 => (10, 200, WEBVIEW),
+                12 => (11, 300, WEBVIEW),
+                // its parent has ended, and the number went to a younger program
+                20 => (21, 300, WEBVIEW),
+                21 => (1, 900, "notepad.exe"),
+                30 => (31, 300, WEBVIEW),
+                40 => (41, 300, WEBVIEW),
+                41 => (1, 10, "svchost.exe"),
+                50 => (50, 300, WEBVIEW),
+                _ => return None,
+            };
+            Some(Process { parent, started, exe: exe.into() })
+        };
+        assert_eq!(host_of(12, look).map(app_of).as_deref(), Some("whatsapp.exe"));
+        for lost in [20, 30, 40, 50, 99] {
+            assert_eq!(host_of(lost, look), None, "{lost}");
+        }
+        let c = Config::default();
+        assert_eq!(c.category_of(&app_of("ms-teams_modulehost.exe".into())), Category::Chat);
+        assert_eq!(app_of("cs2.exe".into()), "cs2.exe");
+    }
+
+    #[test]
+    fn an_app_takes_over_what_was_chosen_for_its_helper() {
+        let mut c = Config::default();
+        assert!(!c.take_over("whatsapp.exe", WEBVIEW) && c.app_volume.is_empty());
+        c.app_volume.insert(WEBVIEW.into(), 0.4);
+        c.assign.insert(WEBVIEW.into(), Category::Aux);
+        c.hidden_apps.insert(WEBVIEW.into());
+        assert!(c.take_over("notes.exe", WEBVIEW) && c.take_over("whatsapp.exe", WEBVIEW));
+        assert_eq!((c.app_volume("notes.exe"), c.category_of("notes.exe")), (0.4, Category::Aux));
+        assert!(c.hidden_apps.contains("notes.exe"));
+        // What is known about the app itself counts more.
+        assert_eq!(c.category_of("whatsapp.exe"), Category::Chat);
+        c.app_volume.insert("notes.exe".into(), 0.7);
+        assert!(!c.take_over("notes.exe", WEBVIEW));
     }
 
     #[test]
